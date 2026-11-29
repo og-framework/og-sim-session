@@ -1,0 +1,10 @@
+build/
+out/
+.vs/
+.vscode/
+.cache/
+*.user
+CMakeUserPresets.json
+Binaries/
+Intermediate/
+Saved/
