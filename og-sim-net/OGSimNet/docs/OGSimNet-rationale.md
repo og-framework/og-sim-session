@@ -19,15 +19,18 @@ resolve against.
 
 ## §1 Where the files live
 
-- **og-sim-net is a plain folder for now**, at `Plugins/OGSimulation/Source/OGSimulationNet/og-sim-net/` in the OGSimulation
-  plugin. It is laid out as a repository root (`README.md`, `CONTRIBUTING.md`, `LICENSES/MPL-2.0.txt`, `OGSimNet/`, `tests/`),
-  so that it can become a submodule later at the same path with no code or path change.
+- **og-sim-net is a folder of the og-sim-session repository**, beside og-sim-session (og-brawler-bevy task 63). The OGSimulation
+  plugin mounts that repository once, as a submodule at `Plugins/OGSimulation/Source/og-sim-session/`, so og-sim-net sits at
+  `Plugins/OGSimulation/Source/og-sim-session/og-sim-net/`. Until that task it was a plain folder of the plugin, inside the
+  module directory. It is still laid out as a repository root (`README.md`, `CONTRIBUTING.md`, `LICENSES/MPL-2.0.txt`,
+  `OGSimNet/`, `tests/`), and the move changed no code and no include.
 - **Nothing inside og-sim-net names a path of the plugin's other code.** It reaches og-simulation and og-net only through their
   include roots, as `"OGSimulation/<...>.h"` and `"OGNet/<...>.h"`, and its tests reach og-net's test helper by its bare name,
   `"VirtualNetwork.h"`, on an include path the test target adds (§6).
 - **og-sim-net holds no engine file.** The module rules (`OGSimulationNet.Build.cs`) and the module's one source file
-  (`OGSimulationNetModule.cpp`, which declares the module to the engine) live one level above it, in
-  `Plugins/OGSimulation/Source/OGSimulationNet/`. No source under `OGSimNet/` or `tests/` includes an engine header.
+  (`OGSimulationNetModule.cpp`, which declares the module to the engine) live in the plugin, in
+  `Plugins/OGSimulation/Source/OGSimulationNet/`, outside this repository. No source under `OGSimNet/` or `tests/` includes an
+  engine header.
 
 ## §2 `.ubtignore`: the module compiles `OGSimNet/` only
 
@@ -36,13 +39,16 @@ UnrealBuildTool finds a module's sources by walking its module directory recursi
 ignore file is there (UEBuildModuleCPP.cs, lines 2665-2700). The walk then does not descend into that directory's
 subdirectories (FindInputFilesFromDirectoryRecursive, lines 2622-2630).
 
-- og-sim-net's root holds an empty `.ubtignore`. The walk from the module directory therefore takes
-  `OGSimulationNetModule.cpp` and the files of og-sim-net's root, and neither `OGSimNet/` nor `tests/`.
-- **og-sim-net's root holds no source file**, only Markdown and the licence folder, so the files the walk takes there are none
-  that compile.
-- `OGSimulationNet.Build.cs` adds `og-sim-net/OGSimNet` back with ConditionalAddModuleDirectory (ModuleRules.cs, lines
-  1961-1969). Each added directory is walked from its own root, so the `.ubtignore` above it does not hide it. Without that
-  file, `tests/` would compile into the runtime module, and the build would need Catch2's `catch_amalgamated.hpp`.
+- **Since og-brawler-bevy task 63 og-sim-net is outside the module directory** (§1). The module directory,
+  `Plugins/OGSimulation/Source/OGSimulationNet/`, holds only `OGSimulationNet.Build.cs` and `OGSimulationNetModule.cpp`, so
+  the walk from it takes `OGSimulationNetModule.cpp` alone.
+- `OGSimulationNet.Build.cs` adds og-sim-net's `OGSimNet/` with ConditionalAddModuleDirectory (ModuleRules.cs, lines
+  1961-1969), from og-sim-net's folder in the mount. Each added directory is walked from its own root. `tests/` is not added,
+  so it does not compile into the runtime module, which would then need Catch2's `catch_amalgamated.hpp`.
+- og-sim-net's root still holds an empty `.ubtignore`, and holds no source file, only Markdown, `CMakeLists.txt` and the
+  licence folder. It takes part in the walk only where a host places the folder inside a module directory, as the plugin did
+  until task 63: there the walk takes the files of og-sim-net's root, none of which compile, and descends into neither
+  `OGSimNet/` nor `tests/`.
 - The test target adds `og-sim-net/tests` the same way (§6).
 
 ## §3 Module settings

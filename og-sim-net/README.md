@@ -16,8 +16,8 @@ og-sim-net/
   tests/      Catch2 tests, built by the host project's low-level-test target or by CMakeLists.txt
 ```
 
-The library builds as the Unreal module `OGSimulationNet` from a `Build.cs` that lives outside this folder, one level above
-it. `OGSimNet/docs/OGSimNet-rationale.md` describes the module and the test wiring.
+The library builds as the Unreal module `OGSimulationNet` from a `Build.cs` that lives outside this repository, in
+og-simulation-ue's `Source/OGSimulationNet/`. `OGSimNet/docs/OGSimNet-rationale.md` describes the module and the test wiring.
 
 ## Standalone build
 
@@ -28,9 +28,9 @@ it. `OGSimNet/docs/OGSimNet-rationale.md` describes the module and the test wiri
   Build.cs. A header that reaches an Unreal header fails here.
 - `og_sim_net_tests`: the tests, with one CTest entry per `[@og]` case (label `og_sim_net`), built when `OGNET_CATCH2_DIR`
   and `OG_SIMULATION_TESTS_DIR` are set. They also reach og-net's `tests/` folder (found from the `og_net` target) for
-  `VirtualNetwork.h`, and og-simulation-tests for the `[@og]` alias. `SimNetAuthorityLoopTest.cpp` includes the
-  tick-driver fakes by a path relative to this folder, so the tests build only where og-simulation-tests sits where
-  og-brawler-unreal has it.
+  `VirtualNetwork.h`, and og-simulation-tests for the `[@og]` alias. `SimNetAuthorityLoopTest.cpp` includes
+  og-simulation-tests' `TickDriver/TickDriverFakes.h` through a private include path to its `Source/OGSimulationTests`,
+  as og-sim-session's tests do.
 
 og-simulation and og-net come from the parent project when its targets `og_simulation` and `og_net` exist, or else from
 `OG_SIMULATION_DIR` and `OG_NET_DIR`, the way og-simulation-jolt takes og-simulation. The tests also link og-tickdriver:
