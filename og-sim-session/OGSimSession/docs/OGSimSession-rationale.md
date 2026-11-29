@@ -18,24 +18,26 @@ is described once, in `OGSimNet-rationale.md` §2 and §3, and is not repeated h
 
 ## §1 Where the files live
 
-- **og-sim-session is a plain folder**, at `Plugins/OGSimulation/Source/OGSimulationSession/og-sim-session/` in the
-  OGSimulation plugin, beside og-sim-net. It is laid out as a repository root (`README.md`, `CONTRIBUTING.md`,
-  `LICENSES/MPL-2.0.txt`, `OGSimSession/`, `tests/`), so that it can move whole, with og-sim-net, when the two leave the
-  plugin repository (design_session_repo.md, the user's ruling of 2026-11-21).
+- **og-sim-session is a folder of the og-sim-session repository**, beside og-sim-net (`OGSimNet-rationale.md` §1). It moved
+  there whole, with og-sim-net, when the two left the plugin repository (og-brawler-bevy task 63; design_session_repo.md, the
+  user's ruling of 2026-11-21). The OGSimulation plugin mounts the repository at `Plugins/OGSimulation/Source/og-sim-session/`,
+  so og-sim-session sits at `Plugins/OGSimulation/Source/og-sim-session/og-sim-session/`. It is still laid out as a
+  repository root (`README.md`, `CONTRIBUTING.md`, `LICENSES/MPL-2.0.txt`, `OGSimSession/`, `tests/`).
 - **Nothing inside og-sim-session names a path of the plugin's other code.** It reaches og-simulation and og-sim-net only
   through their include roots, as `"OGSimulation/<...>.h"` and `"OGSimNet/<...>.h"`, and its tests reach og-simulation-tests'
   tick-driver fakes as `"TickDriver/TickDriverFakes.h"`, on an include path the test target adds (§5).
 - **og-sim-session holds no engine file.** The module rules (`OGSimulationSession.Build.cs`) and the module's one source file
-  (`OGSimulationSessionModule.cpp`) live one level above it, in `Plugins/OGSimulation/Source/OGSimulationSession/`. No source
-  under `OGSimSession/` or `tests/` includes an engine header.
+  (`OGSimulationSessionModule.cpp`) live in the plugin, in `Plugins/OGSimulation/Source/OGSimulationSession/`, outside this
+  repository. No source under `OGSimSession/` or `tests/` includes an engine header.
 - **The include root is og-sim-session's root**, so every include of a library header is spelled `"OGSimSession/<File>.h"`.
   The library's namespace is `ogsession`.
 
 ## §2 `.ubtignore`: the module compiles `OGSimSession/` only
 
 og-sim-session's root holds an empty `.ubtignore`, as og-sim-net's does, and `OGSimulationSession.Build.cs` adds `og-sim-session/OGSimSession`
-back as a module directory; `OGSimNet-rationale.md` §2 describes the engine behaviour. The root holds no source file, only
-Markdown and the licence folder. Measured on the Editor build (og-session-runtime task 22): the module compiled
+as a module directory; `OGSimNet-rationale.md` §2 describes the engine behaviour. Since og-brawler-bevy task 63 the folder is
+outside the module directory, which holds only `OGSimulationSession.Build.cs` and `OGSimulationSessionModule.cpp`. The root
+holds no source file, only Markdown, `CMakeLists.txt` and the licence folder. Measured on the Editor build (og-session-runtime task 22): the module compiled
 `OGSimulationSessionModule.cpp` and its generated inline file, and none of the files under `tests/`.
 
 ## §3 Module settings
