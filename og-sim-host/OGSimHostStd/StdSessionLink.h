@@ -1,22 +1,21 @@
 #pragma once
 // SPDX-License-Identifier: MPL-2.0
-// ../OGSimSession/docs/HeadlessSessionLink-rationale.md
+// docs/StdSessionLink-rationale.md
 
 #include <cstdint>
 #include <functional>
 #include <mutex>
 #include <utility>
 
-#include "HeadlessPlatform.h"
+#include "OGSimHostStd/StdPlatform.h"
+#include "OGSimNet/SimNetChannel.h"
 #include "OGSimNet/SimNetLink.h"
 #include "OGSimNet/SimNetServerHost.h"
-#include "OGSimSession/SessionRuntime.h"
+#include "OGSimNet/SimNetTransport.h"
+#include "OGSimulation/PCTimeManagement/NetworkTimeEstimator.h"
 
-namespace headlessSession
+namespace ogsimhoststd
 {
-template <typename GameTraitsT> struct RuntimeTraits;
-template <typename GameTraitsT> class Peer;
-template <typename GameTraitsT> using Runtime = ogsession::SessionRuntime<RuntimeTraits<GameTraitsT>>;
 template <typename SimT>
 using Channel = ogsimnet::SessionChannel<SimT, ogsimnet::SimNetTransport<Endpoint, ogsimnet::kSimNetLinkInboxSlots>::ChannelTransport>;
 
@@ -51,7 +50,7 @@ public:
 	}
 };
 
-template <typename GameTraitsT>
+template <typename CompositionT, typename RuntimeT>
 struct LinkParts
 {
 	struct Services
@@ -66,7 +65,7 @@ struct LinkParts
 
 	struct SessionHooks
 	{
-		Runtime<GameTraitsT>* runtime = nullptr;
+		RuntimeT* runtime = nullptr;
 		void onTimingInfo(uint32_t tick, double rttSeconds) { runtime->onTimingInfoReceived(tick, rttSeconds); }
 		void onRelayFloor(uint8_t floorTicks) { runtime->onRelayDelayFloorReceived(floorTicks); }
 		void onConnectionTier(uint8_t oldTier, uint8_t newTier) { runtime->onConnectionTierReceived(oldTier, newTier); }
@@ -80,18 +79,18 @@ struct LinkParts
 		double nowSeconds() { return monotonicSeconds(); }
 	};
 
-	using Link = ogsimnet::SimNetLink<typename GameTraitsT::Composition, Endpoint, Clock, Services, std::mutex>;
+	using Link = ogsimnet::SimNetLink<CompositionT, Endpoint, Clock, Services, std::mutex>;
 
 	Services     m_linkServices;
 	SessionHooks m_linkSessionHooks;
 };
 
-template <typename GameTraitsT>
-class Lanes : private LinkParts<GameTraitsT>, public LinkParts<GameTraitsT>::Link
+template <typename CompositionT, typename RuntimeT>
+class Lanes : private LinkParts<CompositionT, RuntimeT>, public LinkParts<CompositionT, RuntimeT>::Link
 {
 public:
-	using Link       = typename LinkParts<GameTraitsT>::Link;
-	using ServerHost = headlessSession::ServerHost<Runtime<GameTraitsT>>;
+	using Link       = typename LinkParts<CompositionT, RuntimeT>::Link;
+	using ServerHost = ogsimhoststd::ServerHost<RuntimeT>;
 	using FrameFn    = std::function<void()>;
 
 	explicit Lanes(bool isServer) : Link(this->m_linkServices, isServer) {}
@@ -118,17 +117,17 @@ public:
 		Link::stop();
 	}
 
-	bool           hostServiced() const { return Link::isServer(); }
-	double         ackSrttSeconds() const { return Link::isServer() ? ogsimnet::kSimNetLinkNoRttSeconds : this->m_linkServices.endpoint->serverSrttSeconds(); }
-	void           drainClient_Step() { Link::drainForStep(); }
-	void           drainClientWhileStopped_GameThread() { Link::drainWhileStopped(); }
-	void           setStopHandler(FrameFn onStop) { m_onStop = std::move(onStop); }
-	void           unbindServerSession() { m_joinRunner = nullptr; }
-	void           unbindClientSession() { Link::detachSession(); }
+	bool   hostServiced() const { return Link::isServer(); }
+	double ackSrttSeconds() const { return Link::isServer() ? ogsimnet::kSimNetLinkNoRttSeconds : this->m_linkServices.endpoint->serverSrttSeconds(); }
+	void   drainClient_Step() { Link::drainForStep(); }
+	void   drainClientWhileStopped_GameThread() { Link::drainWhileStopped(); }
+	void   setStopHandler(FrameFn onStop) { m_onStop = std::move(onStop); }
+	void   unbindServerSession() { m_joinRunner = nullptr; }
+	void   unbindClientSession() { Link::detachSession(); }
 
 	void bindAuthorityRunner(FrameFn joinRunner) { m_joinRunner = std::move(joinRunner); }
 
-	void bindClientSession(Runtime<GameTraitsT>& runtime)
+	void bindClientSession(RuntimeT& runtime)
 	{
 		this->m_linkSessionHooks.runtime = &runtime;
 		Link::attachSession(this->m_linkSessionHooks);
@@ -138,4 +137,4 @@ private:
 	FrameFn m_joinRunner;
 	FrameFn m_onStop;
 };
-} // namespace headlessSession
+} // namespace ogsimhoststd

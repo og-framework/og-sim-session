@@ -16,3 +16,4 @@ endif()
 
 add_subdirectory(og-sim-net)
 add_subdirectory(og-sim-session)
+add_subdirectory(og-sim-host)
