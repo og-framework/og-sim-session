@@ -7,9 +7,12 @@
 #include "OGSimHostStd/StdSessionHost.h"
 
 #include <atomic>
+#include <bit>
+#include <cmath>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
+#include <limits>
 #include <map>
 #include <memory>
 #include <mutex>
@@ -220,6 +223,145 @@ PoseRun runPoseSession()
 	}
 	return run;
 }
+
+struct HookCall
+{
+	std::string     text;
+	std::uint32_t   simId = 0u;
+	std::thread::id thread;
+	bool            inStartSession = false;
+};
+
+class CallLog
+{
+public:
+	std::atomic<bool> inStartSession{ false };
+
+	void add(std::string text, std::uint32_t simId)
+	{
+		const std::lock_guard<std::mutex> lock(m_mutex);
+		m_calls.push_back(HookCall{ std::move(text), simId, std::this_thread::get_id(), inStartSession.load() });
+	}
+
+	std::vector<HookCall> calls() const
+	{
+		const std::lock_guard<std::mutex> lock(m_mutex);
+		return m_calls;
+	}
+
+private:
+	mutable std::mutex    m_mutex;
+	std::vector<HookCall> m_calls;
+};
+
+inline std::string flag(bool value)
+{
+	return value ? "1" : "0";
+}
+
+class RecordingGame : public HsGame
+{
+public:
+	explicit RecordingGame(CallLog* log) : m_log(log) {}
+
+	void beforeWorldBuild(bool isAuthority, bool compositionExists, HsStaticData&)
+	{
+		m_log->add("beforeWorldBuild(" + flag(isAuthority) + ", " + flag(compositionExists) + ")", 0u);
+	}
+
+	void afterSessionConfigured(bool isAuthority) { m_log->add("afterSessionConfigured(" + flag(isAuthority) + ")", 0u); }
+
+	void afterBodiesCreated(HsSim&, std::uint32_t simId, bool isAuthority)
+	{
+		m_log->add("afterBodiesCreated(" + std::to_string(simId) + ", " + flag(isAuthority) + ")", simId);
+	}
+
+	void afterRegistered(std::uint32_t simId, bool isAuthority)
+	{
+		m_log->add("afterRegistered(" + std::to_string(simId) + ", " + flag(isAuthority) + ")", simId);
+	}
+
+	void onUnregistered(std::uint32_t simId) { m_log->add("onUnregistered(" + std::to_string(simId) + ")", simId); }
+
+	void presentAuthoritySlice(std::uint32_t simId, const AuthorityPresentationSlice&)
+	{
+		m_log->add("presentAuthoritySlice(" + std::to_string(simId) + ")", simId);
+	}
+
+private:
+	CallLog* m_log = nullptr;
+};
+
+struct RecordingTraits : HsGameTraits
+{
+	using Game = RecordingGame;
+};
+
+using RecordingPeer = ogsimhoststd::StdSessionHost<RecordingTraits>;
+
+constexpr std::uint32_t kRecordedClientFrames = 60u;
+const std::string       kPresentAuthoritySlice = "presentAuthoritySlice(";
+
+struct RecordedPeer
+{
+	std::vector<HookCall> calls;
+	std::thread::id       frameThread;
+};
+
+inline std::string sequenceOf(const RecordedPeer& peer)
+{
+	std::string sequence;
+	for (const HookCall& call : peer.calls)
+	{
+		if (call.text.rfind(kPresentAuthoritySlice, 0) == 0)
+			continue;
+		sequence += (sequence.empty() ? "" : ", ") + call.text;
+	}
+	return sequence;
+}
+
+struct SliceCount
+{
+	std::uint32_t calls = 0u;
+	std::uint32_t forId1 = 0u;
+};
+
+inline SliceCount slicesOf(const RecordedPeer& peer)
+{
+	SliceCount count;
+	for (const HookCall& call : peer.calls)
+	{
+		if (call.text.rfind(kPresentAuthoritySlice, 0) != 0)
+			continue;
+		++count.calls;
+		count.forId1 += call.simId == 1u ? 1u : 0u;
+	}
+	return count;
+}
+
+inline std::uint32_t callsOffTheFrameThread(const RecordedPeer& peer)
+{
+	std::uint32_t off = 0u;
+	for (const HookCall& call : peer.calls)
+		off += call.thread != peer.frameThread ? 1u : 0u;
+	return off;
+}
+
+inline std::string hooksOffTheFrameThread(const RecordedPeer& peer)
+{
+	std::string hooks;
+	for (const HookCall& call : peer.calls)
+	{
+		if (call.thread != peer.frameThread)
+			hooks += (hooks.empty() ? "" : ", ") + call.text + (call.inStartSession ? " in startSession" : "");
+	}
+	return hooks;
+}
+
+constexpr std::uint32_t floatBits(float value)
+{
+	return std::bit_cast<std::uint32_t>(value);
+}
 } // namespace stdSessionHostTest
 
 using namespace stdSessionHostTest;
@@ -413,6 +555,117 @@ TEST_CASE("StdSessionHost.AClientRemovesItsOwnCharacterAndReleasesItsHoldOnceUnr
 	CHECK(heldAfterRemoval == 1u);
 	CHECK(released);
 	CHECK(heldAtClose == 0u);
+}
+
+TEST_CASE("StdSessionHost.ThePortCallsItsGamesHooksInUnrealsOrderOnEachPeersFrameThread", "[Session][StdSessionHost]")
+{
+	UdpNet net;
+	PeerLog serverLog, clientLog;
+	CallLog serverCalls, clientCalls;
+	RecordedPeer server, client;
+	std::atomic<bool> serverUp{ false };
+	std::optional<std::uint32_t> ownId;
+	bool serverSawTheJoin = false;
+	bool serverSawTheLeave = false;
+	bool clientRegistered = false;
+
+	std::thread serverThread([&]
+	{
+		server.frameThread = std::this_thread::get_id();
+		const ogsimhoststd::PeerScope scope(serverLog.context);
+		RecordingPeer peer(net.backendFor(kServerHostIndex, ognet::Role::Server), endpointConfig(ognet::Role::Server,
+			net.serverBindPort()), &serverCalls);
+		peer.open(std::nullopt);
+		net.serverOpened(kServerHostIndex);
+		serverCalls.inStartSession.store(true);
+		peer.startSession(shippedNetcodeConfig(), arena());
+		serverCalls.inStartSession.store(false);
+		serverUp.store(true);
+		const auto admit = [&] { peer.admitConnections(&prototypeOf, [](const ogsimhoststd::ConnectionChange&) {}); };
+		serverSawTheJoin = frameUntil(peer, [&] { admit(); return peer.known(1u); });
+		serverSawTheLeave = serverSawTheJoin && frameUntil(peer, [&] { admit(); return !peer.known(1u); });
+		peer.close();
+		peer.stopSession();
+	});
+	REQUIRE(waitFor(serverUp));
+	std::this_thread::sleep_for(std::chrono::duration<double>(kAuthorityWarmupSeconds));
+	std::thread clientThread([&]
+	{
+		client.frameThread = std::this_thread::get_id();
+		const ogsimhoststd::PeerScope scope(clientLog.context);
+		RecordingPeer peer(net.backendFor(10u, ognet::Role::Client), endpointConfig(ognet::Role::Client), &clientCalls);
+		peer.open(net.serverAddress());
+		const bool joined = frameUntil(peer, [&]
+		{
+			for (const ogsimnet::RosterEntry& entry : peer.lanes().client()->roster().entries())
+			{
+				if (entry.isLocal())
+					ownId = entry.simId;
+			}
+			return ownId.has_value() && peer.lanes().client()->heldClockSample().has_value();
+		});
+		if (joined)
+		{
+			clientCalls.inStartSession.store(true);
+			peer.startSession(shippedNetcodeConfig(), arena());
+			clientCalls.inStartSession.store(false);
+			peer.addEntity(RecordingPeer::Entity{ *ownId, kInvalidSimConnection, true, prototypeOf(*ownId), scriptedProvider(*ownId) });
+			clientRegistered = frameUntil(peer, [&] { return peer.registered(*ownId); });
+			for (std::uint32_t frames = 0u; clientRegistered && frames < kRecordedClientFrames; ++frames)
+			{
+				std::this_thread::sleep_for(std::chrono::duration<double>(kFrameSeconds));
+				peer.frame(kFrameSeconds);
+			}
+		}
+		peer.close();
+		peer.stopSession();
+	});
+	clientThread.join();
+	serverThread.join();
+	server.calls = serverCalls.calls();
+	client.calls = clientCalls.calls();
+
+	const SliceCount serverSlices = slicesOf(server);
+	const SliceCount clientSlices = slicesOf(client);
+	INFO("authority: " << sequenceOf(server) << "; " << serverSlices.calls << " presentAuthoritySlice calls, " << serverSlices.forId1
+		<< " for id 1; off its frame thread: [" << hooksOffTheFrameThread(server) << "]");
+	INFO("client: " << sequenceOf(client) << "; " << clientSlices.calls << " presentAuthoritySlice calls; off its frame thread: ["
+		<< hooksOffTheFrameThread(client) << "]");
+	REQUIRE(ownId.has_value());
+	CHECK(*ownId == 1u);
+	CHECK(clientRegistered);
+	CHECK(serverSawTheJoin);
+	CHECK(serverSawTheLeave);
+	CHECK(sequenceOf(server) == "beforeWorldBuild(1, 0), afterSessionConfigured(1), afterBodiesCreated(1, 1), afterRegistered(1, 1), "
+		"onUnregistered(1)");
+	CHECK(sequenceOf(client) == "beforeWorldBuild(0, 0), afterSessionConfigured(0), afterBodiesCreated(1, 0), afterRegistered(1, 0), "
+		"onUnregistered(1)");
+	CHECK(serverSlices.calls >= 1u);
+	CHECK(serverSlices.forId1 == serverSlices.calls);
+	CHECK(clientSlices.calls == 0u);
+	CHECK(hooksOffTheFrameThread(server) == "afterSessionConfigured(1) in startSession");
+	CHECK(callsOffTheFrameThread(server) == 1u);
+	CHECK(callsOffTheFrameThread(client) == 0u);
+}
+
+TEST_CASE("StdSessionHost.ThePresentControlsAreTheDefaultsWithTheGamesParkSnap", "[Session][StdSessionHost]")
+{
+	UdpNet net;
+	PeerLog log;
+	const ogsimhoststd::PeerScope scope(log.context);
+	Peer peer(net.backendFor(kServerHostIndex, ognet::Role::Server), endpointConfig(ognet::Role::Server, net.serverBindPort()));
+	const PresentControls controls = peer.core().port().presentControls();
+	const PresentControls defaults{};
+	CHECK(floatBits(controls.delaySteps) == floatBits(defaults.delaySteps));
+	CHECK(controls.newestOnly == defaults.newestOnly);
+	CHECK(floatBits(controls.correctionSeconds) == floatBits(defaults.correctionSeconds));
+	CHECK(floatBits(controls.maxCorrection) == floatBits(defaults.maxCorrection));
+	CHECK(floatBits(controls.desyncSeconds) == floatBits(defaults.desyncSeconds));
+	CHECK(controls.traceFrames == defaults.traceFrames);
+	CHECK(floatBits(controls.parkSnap) == floatBits(defaults.parkSnap));
+	CHECK(std::isinf(controls.parkSnap));
+	CHECK(controls.parkSnap > 0.f);
+	STATIC_REQUIRE(floatBits(HsGame::kParkSnap) == floatBits(std::numeric_limits<float>::infinity()));
 }
 
 TEST_CASE("StdSessionHost.StartFrameFromASecondThreadTripsTheThreadCheckOverUdp", "[.][StdSessionHostDeath]")

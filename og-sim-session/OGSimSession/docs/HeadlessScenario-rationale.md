@@ -23,6 +23,13 @@ game, the composition and the traits over og-simulation-jolt; the engine traits 
 over the Std port's engine and log line (`StdJoltEngineTraits-rationale.md`). The owner type of both roles is og-sim-host's
 `ogsimhoststd::Channel<HsSim>`.
 
+The Std port owns an instance of the game and calls its instance hooks (og-sim-host's `StdSessionHost-rationale.md` §12, since
+og-brawler-bevy task 4c). `HsGame` has them all, each empty: `beforeWorldBuild`, `afterSessionConfigured`, `afterBodiesCreated`,
+`afterRegistered`, `onUnregistered` and `presentAuthoritySlice`, and a `spawnPositionOf` that returns `std::nullopt`. Its
+`kParkSnap` is +∞, the presenter's default, so the port's present controls stay exactly `PresentControls{}`. So the scenario
+behaves as it did before task 4c, and its assertions are unchanged. There is no shared base class with empty hooks: each game
+writes its own, so a real game cannot inherit an empty hook it meant to write.
+
 ## §2 The scenario
 
 The authority runs 2 s, client 1 joins, then client 2; 600 ticks of scripted input follow (`scriptedInput(id, tick)`); client 2

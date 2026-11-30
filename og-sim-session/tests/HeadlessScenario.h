@@ -28,6 +28,7 @@
 #include <cinttypes>
 #include <cstdint>
 #include <cstdio>
+#include <limits>
 #include <map>
 #include <mutex>
 #include <optional>
@@ -259,6 +260,16 @@ struct HsComposition
 struct HsGame
 {
 	using AuthorityPresentationSlice = int;
+
+	static constexpr float kParkSnap = std::numeric_limits<float>::infinity();
+
+	void beforeWorldBuild(bool, bool, HsStaticData&) {}
+	void afterSessionConfigured(bool) {}
+	void afterBodiesCreated(HsSim&, std::uint32_t, bool) {}
+	void afterRegistered(std::uint32_t, bool) {}
+	void onUnregistered(std::uint32_t) {}
+	void presentAuthoritySlice(std::uint32_t, const AuthorityPresentationSlice&) {}
+	std::optional<glm::vec3> spawnPositionOf(std::uint32_t) const { return std::nullopt; }
 
 	static HsStaticData makeStaticData() { return HsStaticData{}; }
 

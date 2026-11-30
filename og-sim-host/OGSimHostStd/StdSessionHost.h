@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: MPL-2.0
 // docs/StdSessionHost-rationale.md
 
+#include <concepts>
 #include <cstdint>
 #include <functional>
 #include <map>
@@ -10,6 +11,7 @@
 #include <optional>
 #include <string>
 #include <thread>
+#include <type_traits>
 #include <utility>
 #include <vector>
 
@@ -163,11 +165,185 @@ private:
 	std::map<uint32_t, std::shared_ptr<Slot>> m_slots;
 };
 
+template <typename GameT, typename SimulatableT, typename StaticDataT, typename SliceT>
+concept StdGameInstanceHooks = requires(GameT& game, const GameT& constGame, SimulatableT& simulatable, StaticDataT& staticData,
+	const SliceT& slice, uint32_t simId, bool isAuthority, bool compositionExists)
+{
+	{ game.beforeWorldBuild(isAuthority, compositionExists, staticData) } -> std::same_as<void>;
+	{ game.afterSessionConfigured(isAuthority) }                          -> std::same_as<void>;
+	{ game.afterBodiesCreated(simulatable, simId, isAuthority) }          -> std::same_as<void>;
+	{ game.afterRegistered(simId, isAuthority) }                          -> std::same_as<void>;
+	{ game.onUnregistered(simId) }                                        -> std::same_as<void>;
+	{ game.presentAuthoritySlice(simId, slice) }                          -> std::same_as<void>;
+	{ constGame.spawnPositionOf(simId) }                                  -> std::same_as<std::optional<glm::vec3>>;
+	requires std::same_as<std::remove_cvref_t<decltype(GameT::kParkSnap)>, float>;
+};
+
+namespace stdGameSelfCheck
+{
+struct Simulatable
+{
+};
+
+struct StaticData
+{
+};
+
+struct Slice
+{
+};
+
+struct ConformingGame
+{
+	static constexpr float kParkSnap = 500.f;
+	void beforeWorldBuild(bool, bool, StaticData&) {}
+	void afterSessionConfigured(bool) {}
+	void afterBodiesCreated(Simulatable&, uint32_t, bool) {}
+	void afterRegistered(uint32_t, bool) {}
+	void onUnregistered(uint32_t) {}
+	void presentAuthoritySlice(uint32_t, const Slice&) {}
+	std::optional<glm::vec3> spawnPositionOf(uint32_t) const { return std::nullopt; }
+};
+
+struct NoBeforeWorldBuild
+{
+	static constexpr float kParkSnap = 500.f;
+	void afterSessionConfigured(bool) {}
+	void afterBodiesCreated(Simulatable&, uint32_t, bool) {}
+	void afterRegistered(uint32_t, bool) {}
+	void onUnregistered(uint32_t) {}
+	void presentAuthoritySlice(uint32_t, const Slice&) {}
+	std::optional<glm::vec3> spawnPositionOf(uint32_t) const { return std::nullopt; }
+};
+
+struct NoAfterSessionConfigured
+{
+	static constexpr float kParkSnap = 500.f;
+	void beforeWorldBuild(bool, bool, StaticData&) {}
+	void afterBodiesCreated(Simulatable&, uint32_t, bool) {}
+	void afterRegistered(uint32_t, bool) {}
+	void onUnregistered(uint32_t) {}
+	void presentAuthoritySlice(uint32_t, const Slice&) {}
+	std::optional<glm::vec3> spawnPositionOf(uint32_t) const { return std::nullopt; }
+};
+
+struct NoAfterBodiesCreated
+{
+	static constexpr float kParkSnap = 500.f;
+	void beforeWorldBuild(bool, bool, StaticData&) {}
+	void afterSessionConfigured(bool) {}
+	void afterRegistered(uint32_t, bool) {}
+	void onUnregistered(uint32_t) {}
+	void presentAuthoritySlice(uint32_t, const Slice&) {}
+	std::optional<glm::vec3> spawnPositionOf(uint32_t) const { return std::nullopt; }
+};
+
+struct NoAfterRegistered
+{
+	static constexpr float kParkSnap = 500.f;
+	void beforeWorldBuild(bool, bool, StaticData&) {}
+	void afterSessionConfigured(bool) {}
+	void afterBodiesCreated(Simulatable&, uint32_t, bool) {}
+	void onUnregistered(uint32_t) {}
+	void presentAuthoritySlice(uint32_t, const Slice&) {}
+	std::optional<glm::vec3> spawnPositionOf(uint32_t) const { return std::nullopt; }
+};
+
+struct NoOnUnregistered
+{
+	static constexpr float kParkSnap = 500.f;
+	void beforeWorldBuild(bool, bool, StaticData&) {}
+	void afterSessionConfigured(bool) {}
+	void afterBodiesCreated(Simulatable&, uint32_t, bool) {}
+	void afterRegistered(uint32_t, bool) {}
+	void presentAuthoritySlice(uint32_t, const Slice&) {}
+	std::optional<glm::vec3> spawnPositionOf(uint32_t) const { return std::nullopt; }
+};
+
+struct NoPresentAuthoritySlice
+{
+	static constexpr float kParkSnap = 500.f;
+	void beforeWorldBuild(bool, bool, StaticData&) {}
+	void afterSessionConfigured(bool) {}
+	void afterBodiesCreated(Simulatable&, uint32_t, bool) {}
+	void afterRegistered(uint32_t, bool) {}
+	void onUnregistered(uint32_t) {}
+	std::optional<glm::vec3> spawnPositionOf(uint32_t) const { return std::nullopt; }
+};
+
+struct NoSpawnPositionOf
+{
+	static constexpr float kParkSnap = 500.f;
+	void beforeWorldBuild(bool, bool, StaticData&) {}
+	void afterSessionConfigured(bool) {}
+	void afterBodiesCreated(Simulatable&, uint32_t, bool) {}
+	void afterRegistered(uint32_t, bool) {}
+	void onUnregistered(uint32_t) {}
+	void presentAuthoritySlice(uint32_t, const Slice&) {}
+};
+
+struct NoParkSnap
+{
+	void beforeWorldBuild(bool, bool, StaticData&) {}
+	void afterSessionConfigured(bool) {}
+	void afterBodiesCreated(Simulatable&, uint32_t, bool) {}
+	void afterRegistered(uint32_t, bool) {}
+	void onUnregistered(uint32_t) {}
+	void presentAuthoritySlice(uint32_t, const Slice&) {}
+	std::optional<glm::vec3> spawnPositionOf(uint32_t) const { return std::nullopt; }
+};
+
+struct OnUnregisteredWithTheRunnersAnswer : ConformingGame
+{
+	void onUnregistered(uint32_t, bool) {}
+};
+
+struct BeforeWorldBuildWithTheStaticDataFirst : ConformingGame
+{
+	void beforeWorldBuild(StaticData&, bool, bool) {}
+};
+
+static_assert(StdGameInstanceHooks<ConformingGame, Simulatable, StaticData, Slice>,
+	"StdGameInstanceHooks self-check: a game with Unreal's six instance hooks in Unreal's parameter order, without the engine "
+	"types, its spawnPositionOf and a float kParkSnap satisfies the concept");
+static_assert(!StdGameInstanceHooks<NoBeforeWorldBuild, Simulatable, StaticData, Slice>,
+	"StdGameInstanceHooks self-check: beforeWorldBuild(isAuthority, compositionExists, staticData) is required; StdSessionHost's "
+	"startSession calls it before the core starts, as UESimulationSession::beginPlay calls the game's before the runtime starts");
+static_assert(!StdGameInstanceHooks<NoAfterSessionConfigured, Simulatable, StaticData, Slice>,
+	"StdGameInstanceHooks self-check: afterSessionConfigured(isAuthority) is required; the port's onSessionConfigured calls it, "
+	"as UESimulationSession::onSessionConfigured calls the game's");
+static_assert(!StdGameInstanceHooks<NoAfterBodiesCreated, Simulatable, StaticData, Slice>,
+	"StdGameInstanceHooks self-check: afterBodiesCreated(simulatable, simId, isAuthority) is required; the port's bodiesCreated "
+	"calls it after the fold check, as UESimulationSession::bodiesCreatedFor calls the game's");
+static_assert(!StdGameInstanceHooks<NoAfterRegistered, Simulatable, StaticData, Slice>,
+	"StdGameInstanceHooks self-check: afterRegistered(simId, isAuthority) is required; the port's afterRegistered calls it before "
+	"the pose seed, as UESimulationSession calls the game's before the render target");
+static_assert(!StdGameInstanceHooks<NoOnUnregistered, Simulatable, StaticData, Slice>,
+	"StdGameInstanceHooks self-check: onUnregistered(simId) is required; the port's onUnregistered calls it before the pose "
+	"forget, as UESimulationSession calls the game's before the render target");
+static_assert(!StdGameInstanceHooks<NoPresentAuthoritySlice, Simulatable, StaticData, Slice>,
+	"StdGameInstanceHooks self-check: presentAuthoritySlice(simId, slice) is required; the port's presentAuthoritySlice calls it, "
+	"as UESimulationSession's present calls the game's");
+static_assert(!StdGameInstanceHooks<NoSpawnPositionOf, Simulatable, StaticData, Slice>,
+	"StdGameInstanceHooks self-check: spawnPositionOf(simId) const is required; the port's afterRegistered seeds the pose table "
+	"at it (og-brawler-bevy task 4c, part P; Unreal reads the capsule instead)");
+static_assert(!StdGameInstanceHooks<NoParkSnap, Simulatable, StaticData, Slice>,
+	"StdGameInstanceHooks self-check: a float kParkSnap is required; the port's presentControls carries it, as Unreal's present "
+	"carries TraitsT::EngineBinding::kParkSnap");
+static_assert(!StdGameInstanceHooks<OnUnregisteredWithTheRunnersAnswer, Simulatable, StaticData, Slice>,
+	"StdGameInstanceHooks self-check: the game's onUnregistered takes the sim id only, as Unreal's game hook does; the port's "
+	"onUnregistered(simId, runnerKnewIt) keeps the runner's answer to itself");
+static_assert(!StdGameInstanceHooks<BeforeWorldBuildWithTheStaticDataFirst, Simulatable, StaticData, Slice>,
+	"StdGameInstanceHooks self-check: beforeWorldBuild takes Unreal's order (isAuthority, compositionExists, staticData), the "
+	"engine parameters dropped; the std-game design's revision 0 put the static data first");
+} // namespace stdGameSelfCheck
+
 template <typename GameTraitsT, typename RenderSinkT = PoseTable>
 class StdPort
 {
 public:
 	using GameTraits   = GameTraitsT;
+	using Game         = typename GameTraitsT::Game;
 	using Engine       = ogsimhoststd::Engine;
 	using ClockEngine  = ogsimhoststd::ClockEngine;
 	using Runtime      = ogsimhost::HostRuntime<StdPort>;
@@ -180,21 +356,32 @@ public:
 
 	static constexpr ogsimhost::LinkOwnership kLinkOwnership = ogsimhost::LinkOwnership::Own;
 
-	template <ognet::DatagramBackend BackendT>
-	StdPort(BackendT& backend, const ognet::EndpointConfig& config)
-		: m_lanes(config.role == ognet::Role::Server)
+	template <ognet::DatagramBackend BackendT, typename... GameArgsT>
+	StdPort(BackendT& backend, const ognet::EndpointConfig& config, GameArgsT&&... gameArgs)
+		: m_game(std::forward<GameArgsT>(gameArgs)...)
+		, m_lanes(config.role == ognet::Role::Server)
 		, m_endpoint(m_netThreads, backend, config)
 	{
-		static_assert(__builtin_offsetof(StdPort, m_lanes) < __builtin_offsetof(StdPort, m_endpoint),
+		static_assert(__builtin_offsetof(StdPort, m_game) < __builtin_offsetof(StdPort, m_lanes)
+				&& __builtin_offsetof(StdPort, m_lanes) < __builtin_offsetof(StdPort, m_endpoint),
 			"StdPort members destruct in REVERSE declaration order. og-net's endpoint calls the link's transport until it is "
-			"destroyed, so the endpoint goes before the lanes: keep m_lanes < m_endpoint. The runtime, which holds the link, is "
-			"the core's and StdSessionHost keeps it after the port. Was headlessSession::Peer's m_lanes < m_endpoint < "
-			"m_runtime (SimNetLink's 'an engine destroys the link only after og-net's endpoint')");
+			"destroyed, so the endpoint goes before the lanes: keep m_lanes < m_endpoint. The game goes last, after both: the "
+			"core and the link's stop call its hooks until they are destroyed, so keep m_game < m_lanes (og-brawler-bevy task "
+			"4c). The runtime, which holds the link, is the core's and StdSessionHost keeps it after the port. Was "
+			"headlessSession::Peer's m_lanes < m_endpoint < m_runtime (SimNetLink's 'an engine destroys the link only after "
+			"og-net's endpoint')");
+		static_assert(StdGameInstanceHooks<Game, typename GameTraitsT::Simulatable, typename GameTraitsT::StaticData,
+				typename Game::AuthorityPresentationSlice>,
+			"StdPort calls GameTraitsT::Game's instance hooks where Unreal's session adapter calls its game's: the game needs "
+			"beforeWorldBuild, afterSessionConfigured, afterBodiesCreated, afterRegistered, onUnregistered, presentAuthoritySlice "
+			"and spawnPositionOf with Unreal's parameters in Unreal's order, and a float kParkSnap (og-brawler-bevy task 4c)");
 	}
 
 	StdPort(const StdPort&) = delete;
 	StdPort& operator=(const StdPort&) = delete;
 
+	Game&        game() { return m_game; }
+	const Game&  game() const { return m_game; }
 	Engine&      engine() { return m_engine; }
 	Diagnostics& diagnostics() { return m_diagnostics; }
 	RenderSink&  renderSink() { return m_renderSink; }
@@ -204,21 +391,37 @@ public:
 	Endpoint&    endpoint() { return m_endpoint; }
 	bool         isAuthority() const { return m_endpoint.config().role == ognet::Role::Server; }
 	std::thread::id netIoThread() const { return m_netThreads.started(); }
-	PresentControls presentControls() const { return PresentControls{}; }
 	InputMailboxes<typename GameTraitsT::PlayerInput>& mailboxes() { return m_mailboxes; }
+
+	PresentControls presentControls() const
+	{
+		PresentControls controls;
+		controls.parkSnap = Game::kParkSnap;
+		return controls;
+	}
 
 	void logHost(const char* line) { logLine(line); }
 	void onConfigure() {}
 	void bindDiagnosticGates() {}
 	void afterPredictionConfigured() {}
-	void onSessionConfigured() {}
+	void onSessionConfigured() { m_game.afterSessionConfigured(isAuthority()); }
 	void sampleInput() {}
 	void afterVisualization() {}
 	void endFrames() { m_driver = nullptr; }
 	void beforePresent() {}
 	void afterPostPhysics() {}
-	void afterRegistered(uint32_t simId, bool, const EntityPolicy::Handle&) { m_renderSink.seed(simId, glm::vec3(0.f)); }
-	void onUnregistered(uint32_t simId, bool) { m_renderSink.forget(simId); }
+
+	void afterRegistered(uint32_t simId, bool isAuthority, const EntityPolicy::Handle&)
+	{
+		m_game.afterRegistered(simId, isAuthority);
+		m_renderSink.seed(simId, m_game.spawnPositionOf(simId).value_or(glm::vec3(0.f)));
+	}
+
+	void onUnregistered(uint32_t simId, bool)
+	{
+		m_game.onUnregistered(simId);
+		m_renderSink.forget(simId);
+	}
 
 	template <typename DriverT>
 	void beginFrames(DriverT& driver)
@@ -240,8 +443,15 @@ public:
 	}
 
 	template <typename SimulatableT>
-	void bodiesCreated(uint32_t, SimulatableT&, const EntityPolicy::Handle&, bool)
+	void bodiesCreated(uint32_t simId, SimulatableT& simulatable, const EntityPolicy::Handle&, bool isAuthority)
 	{
+		simulatable.getPhysicsComposite().forEach([](const auto& declaration)
+		{
+			OG_CHECK(declaration.bindings.ownBodyId.value != 0u && declaration.bindings.parentBodyId.value != 0u,
+				"ogsimhoststd::StdPort::bodiesCreated: the fold gave every physics declaration its own and its parent body id "
+				"before the game sees the bodies. Was UESimulationSession::bodiesCreatedFor's DO_CHECK fold check");
+		});
+		m_game.afterBodiesCreated(simulatable, simId, isAuthority);
 	}
 
 	template <typename RuntimeT>
@@ -265,13 +475,15 @@ public:
 	}
 
 	template <typename SliceT>
-	void presentAuthoritySlice(uint32_t, const SliceT&)
+	void presentAuthoritySlice(uint32_t simId, const SliceT& slice)
 	{
+		m_game.presentAuthoritySlice(simId, slice);
 	}
 
 	auto* driver() { return static_cast<typename Runtime::Driver*>(m_driver); }
 
 private:
+	Game                                              m_game;
 	PeerThreads                                       m_netThreads;
 	Link                                              m_lanes;
 	Endpoint                                          m_endpoint;
@@ -300,6 +512,7 @@ class StdSessionHost
 {
 public:
 	using Port          = StdPort<GameTraitsT, RenderSinkT>;
+	using Game          = typename Port::Game;
 	using Core          = ogsimhost::SessionHostCore<Port>;
 	using RuntimeType   = typename Core::RuntimeType;
 	using Entity        = typename Core::Entity;
@@ -307,8 +520,9 @@ public:
 	using Simulatable   = typename GameTraitsT::Simulatable;
 	using PlayerInput   = typename GameTraitsT::PlayerInput;
 
-	template <ognet::DatagramBackend BackendT>
-	StdSessionHost(BackendT& backend, const ognet::EndpointConfig& config) : m_port(backend, config)
+	template <ognet::DatagramBackend BackendT, typename... GameArgsT>
+	StdSessionHost(BackendT& backend, const ognet::EndpointConfig& config, GameArgsT&&... gameArgs)
+		: m_port(backend, config, std::forward<GameArgsT>(gameArgs)...)
 	{
 		static_assert(__builtin_offsetof(StdSessionHost, m_port) < __builtin_offsetof(StdSessionHost, m_core),
 			"StdSessionHost members destruct in REVERSE declaration order. The core holds the runtime, which holds the port's "
@@ -320,6 +534,8 @@ public:
 	StdSessionHost& operator=(const StdSessionHost&) = delete;
 
 	Core&               core() { return m_core; }
+	Game&               game() { return m_port.game(); }
+	const Game&         game() const { return m_port.game(); }
 	RuntimeType&        runtime() { return m_core.runtime(); }
 	Endpoint&           endpoint() { return m_port.endpoint(); }
 	typename Port::Link& lanes() { return m_port.lanes(); }
@@ -362,6 +578,7 @@ public:
 		ogsimhost::HostWorld world;
 		world.statics = std::move(staticWorld);
 		world.identity = m_port.endpoint().config().buildIdentity;
+		m_port.game().beforeWorldBuild(isAuthority(), m_core.runtime().configured(), m_core.runtime().editStaticData());
 		m_core.start(start, config, std::move(world));
 	}
 
