@@ -166,6 +166,20 @@ the consequence of ignoring it.
 
 ---
 
+## G-15 — the return after the refusal-encoding check stays
+
+- **Site:** the `if (body.empty())` return in `sendLocalPlayerRefusal`, after its `OG_CHECK`.
+- **Prohibition:** do not delete the return.
+- **Consequence:** as G-06: only a build without live checks reaches it, when a host asks for a refusal the codec cannot encode
+  (a local index above `kLocalPlayerMaxIndex`, or an op or reason cast from a byte no enumerator has). Without the return the
+  envelope writer refuses the empty body and returns size 0, og-net is handed an empty Control message for that connection,
+  and the session counts the refusal (`localPlayerRefusals`, the window's `localPlayerRefusals`) and logs its
+  `[SimNet.LocalPlayer] ... result=` line although the client never receives it. The client's request then waits for an answer
+  that never comes. The check itself fires in the hidden case
+  `SimNetServer.Death.ARefusalWithNoEncodingFiresTheCheckAndSendsNothing`; no other test can reach the return.
+
+---
+
 ## §R Retired ids
 
 None.

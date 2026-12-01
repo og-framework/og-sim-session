@@ -3,12 +3,14 @@
 // docs/SessionTypes-rationale.md
 
 #include <cstdint>
+#include <optional>
 #include <string>
 #include <thread>
 #include <type_traits>
 #include <variant>
 #include <vector>
 
+#include "OGSimulation/BodySlotOccupancy.h"
 #include "OGSimulation/Network/SimTransport.h"
 #include "OGSimulation/StaticGeometry.h"
 
@@ -27,6 +29,13 @@ struct EntityKey
 	friend bool operator==(EntityKey, EntityKey) = default;
 };
 
+struct LocalPlayerAdmissionConfig
+{
+	uint8_t maxPerConnection    = 1u;
+	uint8_t maxTotal            = static_cast<uint8_t>(kMaxSimulatableSlots);
+	bool    seatPrimaryOnAttach = true;
+};
+
 struct SessionStart
 {
 	SessionRole            role                      = SessionRole::Prediction;
@@ -37,6 +46,7 @@ struct SessionStart
 	StaticWorldDescription staticWorld;
 	std::vector<uint8_t>   physicsOnlyShapes;
 	std::thread::id        netIoThread{};
+	std::optional<LocalPlayerAdmissionConfig> localPlayers;
 };
 
 struct RegisterRequest

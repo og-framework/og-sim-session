@@ -8,8 +8,10 @@
 #include "OGSimNet/SimNetClient.h"
 #include "OGSimNet/SimNetClock.h"
 #include "OGSimNet/SimNetHost.h"
+#include "OGSimNet/SimNetLocalPlayers.h"
 #include "OGSimNet/SimNetRoster.h"
 #include "OGSimNet/SimNetTransport.h"
+#include "OGSimulation/Network/SimEnvelope.h"
 #include "OGSimulation/Network/SimTransport.h"
 #include "OGSimulation/OGAssert.h"
 #include "OGSimulation/PCTimeManagement/NetworkTimeEstimator.h"
@@ -31,6 +33,7 @@
 namespace ogsimnet
 {
 inline constexpr size_t kSimNetLinkInboxSlots = 2048u;
+inline constexpr size_t kSimNetLinkLocalPlayerRefusalSlots = 16u;
 inline constexpr double kSimNetLinkNoRttSeconds = -1.0;
 inline constexpr char kSimNetRosterLinePrefix[] = "[Roster.";
 inline constexpr char kSimNetWarningToken[] = "[Warning]";
@@ -167,6 +170,20 @@ public:
 	{
 		const std::scoped_lock lock(m_lock);
 		return m_bindings.isRegistered(simId);
+	}
+
+	template <class Fn>
+		requires std::invocable<Fn&, const RosterEntry&>
+	void forEachEntry(Fn&& fn) const
+	{
+		std::array<RosterEntry, SimNetBindings::kSimIdCount> entries{};
+		size_t count = 0u;
+		{
+			const std::scoped_lock lock(m_lock);
+			m_bindings.forEachEntry([&entries, &count](const RosterEntry& entry) { entries[count++] = entry; });
+		}
+		for (size_t index = 0u; index < count; ++index)
+			fn(std::as_const(entries[index]));
 	}
 
 private:
@@ -316,6 +333,41 @@ public:
 
 	void noteDelivered(SimLane lane, double recvSeconds) { noteSimLaneDelivered(m_endpoint, lane, recvSeconds, m_services.nowSeconds()); }
 
+	void onLocalPlayerRefused(LocalPlayerOp op, uint8_t localIndex, LocalPlayerRefusal reason)
+	{
+		const std::scoped_lock lock(m_refusalLock);
+		if (m_refusalCount == m_refusals.size())
+		{
+			for (size_t index = 1u; index < m_refusals.size(); ++index)
+				m_refusals[index - 1u] = m_refusals[index];
+			--m_refusalCount;
+			++m_refusalsOverflowed;
+		}
+		m_refusals[m_refusalCount] = LocalPlayerRefused{op, localIndex, reason};
+		++m_refusalCount;
+	}
+
+	template <class Fn>
+		requires std::invocable<Fn&, const LocalPlayerRefused&>
+	void takeLocalPlayerRefusals(Fn&& fn)
+	{
+		std::array<LocalPlayerRefused, kSimNetLinkLocalPlayerRefusalSlots> taken{};
+		size_t count = 0u;
+		{
+			const std::scoped_lock lock(m_refusalLock);
+			taken = m_refusals;
+			count = std::exchange(m_refusalCount, size_t{0u});
+		}
+		for (size_t index = 0u; index < count; ++index)
+			fn(std::as_const(taken[index]));
+	}
+
+	uint64_t localPlayerRefusalsOverflowed() const
+	{
+		const std::scoped_lock lock(m_refusalLock);
+		return m_refusalsOverflowed;
+	}
+
 private:
 	ServicesT& m_services;
 	EndpointT& m_endpoint;
@@ -323,6 +375,10 @@ private:
 	const RosterMirror* m_roster = nullptr;
 	SimNetLinkSessionRef m_session;
 	RegisteredRemovedFn m_onRegisteredRemoved;
+	mutable LockT m_refusalLock;
+	std::array<LocalPlayerRefused, kSimNetLinkLocalPlayerRefusalSlots> m_refusals{};
+	size_t m_refusalCount = 0u;
+	uint64_t m_refusalsOverflowed = 0u;
 };
 
 template <SimNetGame GameT, SimNetLinkEndpoint EndpointT, SimNetClockSource ClockT, SimNetLinkServices ServicesT,
@@ -347,6 +403,10 @@ public:
 			"the session counts the samples unheard, the clock stays on the engine ping and the join resyncs a second time "
 			"(cause=firstRtt). Was the static_assert on the host's own onTimingInfo (og-input-latency P3-11), whose latch "
 			"og-session-runtime task 20 moved into SimNetClient; the host moved here with og-session-runtime task 28");
+		static_assert(SimNetLocalPlayerRefusedHook<ClientHost>,
+			"SimNetLinkClientHost has onLocalPlayerRefused(LocalPlayerOp, uint8_t, LocalPlayerRefusal), so the client session hands "
+			"it every refusal the server sends and the frame thread takes them with takeLocalPlayerRefusals. Without the hook the "
+			"session would count every refusal dropped and a join the server refused would look pending forever");
 	}
 
 	SimNetLink(const SimNetLink&) = delete;
@@ -461,6 +521,31 @@ public:
 	{
 		checkFrameThread();
 		detachSession();
+	}
+
+	bool sendLocalPlayerRequest(LocalPlayerOp op, uint8_t localIndex)
+	{
+		checkFrameThread();
+		OG_CHECK(!m_isServer && m_client.has_value(), "SimNetLink::sendLocalPlayerRequest: only a started client's link asks the server for a local player");
+		const SimConnectionId server = m_transport->serverConnection();
+		const LocalPlayerMessage body = localPlayerCodec::encodeRequest(op, localIndex);
+		if (server == kInvalidSimConnection || body.empty())
+			return false;
+		std::array<std::byte, simEnvelope::kHeaderBytes + kLocalPlayerRequestBytes> out{};
+		const size_t size = simEnvelope::writeLocalPlayerRequest(out, body.view());
+		if (size == 0u)
+			return false;
+		m_transport->sendControl(server, std::span<const std::byte>(out.data(), size));
+		return true;
+	}
+
+	template <class Fn>
+		requires std::invocable<Fn&, const LocalPlayerRefused&>
+	void takeLocalPlayerRefusals(Fn&& fn)
+	{
+		checkFrameThread();
+		OG_CHECK(m_clientHost.has_value(), "SimNetLink::takeLocalPlayerRefusals: only a started client's link holds the server's refusals");
+		m_clientHost->takeLocalPlayerRefusals(fn);
 	}
 
 	bool isServer() const { return m_isServer; }

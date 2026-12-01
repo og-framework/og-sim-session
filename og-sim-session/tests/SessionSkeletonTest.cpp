@@ -45,7 +45,7 @@ TEST_CASE("SessionSkeleton.TheModuleReachesOgSimAndOgSimNet", "[Session]")
 	STATIC_REQUIRE(ogsession::ConfigSource<MapConfigSource>);
 	STATIC_REQUIRE(ogsession::SessionEngine<FakeSessionEngine>);
 
-	CHECK(std::string(ogsimnet::kWireTokenFragment.view()) == "ro1.ck2");
+	CHECK(std::string(ogsimnet::kWireTokenFragment.view()) == "ro1.ck2.pl1");
 	CHECK(std::string(ogsession::sessionGameSelfCheck::Conforming::kWireTokenFragment.view()) == "g1");
 }
 

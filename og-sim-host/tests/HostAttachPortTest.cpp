@@ -301,12 +301,13 @@ void runAttachClient(BodyF&& body)
 	{
 		const ogsimhoststd::PeerScope scope(serverLog.context);
 		Peer peer(network.addHost(kServerHostIndex), endpointConfig(ognet::Role::Server));
-		peer.open(std::nullopt);
+		if (!peer.open(std::nullopt))
+			return;
 		peer.startSession(shippedNetcodeConfig(), arena());
 		serverUp.store(true);
 		frameUntil(peer, [&]
 		{
-			peer.admitConnections(&prototypeOf, [](const ogsimhoststd::ConnectionChange&) {});
+			peer.admitConnections([](const ogsimhoststd::ConnectionChange&) {});
 			return stop.load();
 		});
 		peer.close();
@@ -417,12 +418,13 @@ TEST_CASE("HostAttachPort.AClientRegistersFromTheRosterOnALinkItDoesNotOwnAndTea
 	{
 		const ogsimhoststd::PeerScope scope(serverLog.context);
 		Peer peer(network.addHost(kServerHostIndex), endpointConfig(ognet::Role::Server));
-		peer.open(std::nullopt);
+		if (!peer.open(std::nullopt))
+			return;
 		peer.startSession(shippedNetcodeConfig(), arena());
 		serverUp.store(true);
 		frameUntil(peer, [&]
 		{
-			peer.admitConnections(&prototypeOf, [](const ogsimhoststd::ConnectionChange&) {});
+			peer.admitConnections([](const ogsimhoststd::ConnectionChange&) {});
 			return stop.load();
 		});
 		peer.close();

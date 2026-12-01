@@ -85,6 +85,8 @@ expectations against the id it recorded.
 | `attachSession(session)` / `detachSession()` | frame | the bind protocol (§5) |
 | `setOnRegisteredRemoved(fn)` | frame | the session's unregister handler for a registered id's roster Remove (§8) |
 | `stop()` | frame | detaches; an engine calls it when its peer stops |
+| `sendLocalPlayerRequest(op, localIndex)` | frame | a client's request for a local player, sent on Control to the server connection; false with none (§11) |
+| `takeLocalPlayerRefusals(fn)` | frame | hands the server's stored refusals to `fn` and clears them (§11) |
 
 - **Why the frame thread is the start's.** Unreal's driver calls `beforeStart` in `InitBase` on the game thread, and every other
   driver point and every session bind runs there too; the step drains run on a worker. Until task 28 the two checks were
@@ -151,6 +153,7 @@ delivery, unregistering and clock-sample hooks). It was the engine-free half of 
 | `log` | `routeSimNetClientLine` (§9) | no |
 | `stampClientReceived` | the attached session | yes |
 | `noteDelivered` | the endpoint's `noteDelivered(lane, recv, now)`, now from the services' `nowSeconds` | no |
+| `onLocalPlayerRefused` | the host's own refusal queue, for `takeLocalPlayerRefusals` (§11) | no |
 
 - **Unattached, `serverRttSeconds` reads nothing.** It is only called right before `onTimingInfo`, which drops with no session; a
   warm-up read in the join window would spend the services' one-shot warning on a reading nobody uses.
@@ -173,6 +176,11 @@ them on the frame thread (its verdicts, its registrations, its detach).
   separate mark would let a drain between them apply a Remove whose `onRosterRemoved` found the id unregistered (so the session
   never heard of it), after which the mark would `OG_CHECK` on an entry that is gone.
 - **Every call is short** and takes no other lock; nothing calls out while holding it.
+- **`forEachEntry(fn)`** (og-brawler-bevy task 50) lists every roster entry the bindings hold, in sim-id order, from one hold:
+  it copies the entries under the lock and calls `fn` for each after releasing it, so `fn` sees one consistent roster and may
+  call the bindings again. It is the engine-free client's roster listing (local co-op design gap G7: before it the frame
+  thread could only ask per sim id). The bindings follow the roster only while a session is attached (§5), so that is when the
+  listing is the roster: before the first attach it is empty, and after a detach it is what the bindings held at the detach.
 - **`onRosterRemoved`** tells the bindings first; they return true exactly once if the sim id was registered, and then the host
   calls the session's handler at once (G-03). A registered id with no handler set is an `OG_CHECK`; with checks off the call is
   skipped rather than made through an empty function.
@@ -247,3 +255,30 @@ link's frame doors on the test thread; an attached session's steps drain on a ne
   it, the link logs the exact `[Error][SimNet.Host] ... reason=RevisionGap ...` line and disconnects the server's connection, and
   the server detaches it.
 - The hidden death case of §4.
+- **Local players** (§11, task 50): a request sent before the connection, and one for index 8, return false; a Join(1) to a
+  server without local-player events comes back as one `NotSupported` refusal with its three fields, and 20 more passes add
+  none; with events on, the server's events are `Attached` then `LeaveRequested(2)`, and the `NotSeated` the server's host sends
+  reaches the link's queue once; the queue keeps the newest 16 of 20 refusals and counts 4 dropped; `forEachEntry` on three
+  entries (one local) lists all three with their local indices, from one lock hold, calling out with the lock released.
+
+## §11 Local players: the request, the refusals and the roster listing (og-brawler-bevy task 50)
+
+The client half of local co-op's wire (the local co-op design's §6.2; the server half is `SimNetServer-rationale.md` §17).
+- **`sendLocalPlayerRequest(op, localIndex)`**, a frame door. It reads the transport's server connection (an atomic, set by the
+  client session's `Connected` and cleared by its `Disconnected` and by a refused roster), encodes the request
+  (`localPlayerCodec::encodeRequest`), wraps it in its 5-byte envelope and sends it on Control through the transport, at once.
+  It returns false and sends nothing with no server connection, or for a request the codec cannot encode (an index above 7).
+  og-net's `send` may be called from any thread, so the frame thread sends while the step thread sends its input sets. Only a
+  client's link sends one (an `OG_CHECK`). The link keeps no record of what it asked for: the answer is the roster Add or
+  Remove of that index, or a refusal.
+- **The refusal queue.** The client host's `onLocalPlayerRefused` (`SimNetHost-rationale.md` §4c) stores each refusal under a
+  lock of the link's `LockT` of its own, taken by no other call: the client session calls it on the drain's thread (the frame
+  thread before a session attaches, the step thread after), whether a session is attached or not. It holds up to 16
+  (`kSimNetLinkLocalPlayerRefusalSlots`); a 17th drops the oldest and counts it (`localPlayerRefusalsOverflowed()`). A client
+  that asks for at most 8 seats at a time never fills it.
+- **`takeLocalPlayerRefusals(fn)`**, a frame door: copies the stored refusals and empties the queue in one hold, then calls
+  `fn` for each, oldest first, with the lock released.
+- **The client host must have the hook.** A `static_assert` in the link's constructor checks
+  `SimNetLocalPlayerRefusedHook<ClientHost>`; without it the session would count every refusal dropped, and a join the server
+  refused would look pending forever.
+- **The roster listing** is `LockedSimNetBindings::forEachEntry` (§8).

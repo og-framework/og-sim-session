@@ -22,6 +22,12 @@ its game and its assertions are in `HeadlessScenario.h`, which og-sim-host's tes
 `../OGSimSession/docs/HeadlessScenario-rationale.md`. The Unreal test target finds og-sim-host's headers through its include
 path to `og-sim-host/`; it compiles no og-sim-host source.
 
+The co-op cases of og-brawler-bevy task 51b, in the same executable (`[@og]`), are in `HeadlessScenario-rationale.md` §5 to
+§8: `HeadlessSession.LocalPlayersJoinAndLeaveEngineFree`, `HeadlessSession.TheSeatDesksAdmitHookStillRefusesAnotherBuildIdentity`,
+`HeadlessSession.AJoinThenADisconnectInOneDrainLeavesNoCharacterForTheDeadConnection`,
+`HeadlessSession.ACharacterAddedAtCapacityBeforeTheRemovedOnesReleaseWaitsForItsSlot` and (§9, rework 1)
+`HeadlessSession.AWaiterForgottenAtAFullTableLogsAgainWhenItWaitsAfterARelease`.
+
 Two hidden cases run only by name, as their own CTest entries, and pass when their check fires:
 
 | CTest entry | Case | It passes when the output shows |

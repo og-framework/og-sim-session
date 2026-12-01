@@ -308,3 +308,37 @@ resets it through `m_clock->endTierConsumer()` at the same position, and the clo
 *Moved from `OGBrawlerSimulationManager-guards.md` G-64 (the brawler's task 12 conversion of its `EndPlay` and header
 fences) by og-ue-simulationcomponentandmanagersplit task 27a, with the statements it marks: the two resets, the map's
 clear and the tier consumer's reset are the session's own statements in `endPlay`.*
+
+---
+
+## G-09 — the authority's body request waits on a full slot table: it never calls `acquire` on one
+
+**Tag site:** `SessionRuntime.h`, directly above the `if (!host.slotOf(request.key).has_value() && host.slotsInUse() >=
+kMaxSimulatableSlots)` in `AuthorityBodies::create`, before `acquireAndBind`.
+
+**The prohibition.** ⛔ Never remove this check, and never move `acquireAndBind` above it. While every one of the world's
+`kMaxSimulatableSlots` slots is held and the requesting key holds none, `create` returns `false`: the authority lifecycle posts
+`BodiesPending` and the host's next registration attempt asks again (`SessionLifecycle.h`, `run(CreateBodies)` and the
+`BodiesPending` outcome).
+
+**Why.** og-tickdriver's `TickSlotTable::acquire` answers a full table on the authority with an `OG_CHECK`: a full table is a
+caller's error there (`TickSlotTable-rationale.md` §6), and that contract stays. With local co-op seats a full table is
+reachable in a correct session: at 8 seats, a Leave and a Join of one index in one frame (or a disconnect and a new
+connection before the departed character's release lands) queue the new character's `CreateBodies` before the runner has
+applied the old one's `unregisterCharacter`, whose callback releases the slot. Without the check that is an abort of the
+authority that any client can trigger; with it, the joiner's bodies wait one or more frames and then take the freed slot, as
+og-brawler-bevy's local co-op design (§6.3, §6.11) states.
+
+**What breaks if it moves.** `acquireAndBind` above the check, or the check reading another key than the one `acquireAndBind`
+acquires (`request.key`), puts the `OG_CHECK` back on the path. The `[SimHost.Slot] wait=Full` line is logging only, once per
+key and full episode: the logged-key set is cleared whenever `create` finds the table not full, whenever any key's bodies are
+released, and at 256 keys. A set cleared only per key (when that key acquires or is released) is not bounded: a waiter removed
+while its `BodiesPending` answer is collected and before its request is posted again sends no `Unregister`, so no `release` runs
+for its key; the entry stayed, and that key's next wait was silent (task 51b's review F1, rework 1).
+
+**Seen failing (task 51b).** With the check removed, `HeadlessSession.ACharacterAddedAtCapacityBeforeTheRemovedOnesReleaseWaitsForItsSlot`
+stops on `Assertion failed: (decision.outcome == BodySlotOutcome::Assigned)` in og-tickdriver's `TickSlotTable.h`
+("TickSlotTable::acquire: every slot is taken"); the same assert stopped the co-op scenario's same-frame swap at 8 seats before
+the check existed.
+
+*Added by og-brawler-bevy task 51b (the lead's ruling R1, 2026-11-30).*

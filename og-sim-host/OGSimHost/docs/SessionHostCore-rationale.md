@@ -60,7 +60,11 @@ world)` fills:
   port fills (the Std values are `StdSessionHost-rationale.md` §5; Unreal fills them from its tick host, its runner's idle-slack
   reading and the driver's endpoint, `og-simulation-ue: Source/OGSimulationUnreal/UESimulationSession.h:317-323`);
 - the static world from `HostWorld::statics`, with one physics-only flag per shape: `HostWorld::physicsOnlyShapes`, or all zero
-  when it is empty (the headless host's rule). A flag count that differs from the shape count fails an `OG_CHECK`.
+  when it is empty (the headless host's rule). A flag count that differs from the shape count fails an `OG_CHECK`;
+- **the local players (task 51b):** `HostStart::localPlayers`, og-sim-session's `LocalPlayerAdmissionConfig`, copied into
+  `SessionStart::localPlayers`. Empty by default: the runtime then builds no seat desk and og-sim-net's server keeps its
+  local-player events off (og-sim-session's `SessionRuntime-rationale.md` §10). The Std host sets it on an authority only
+  (`StdSessionHost-rationale.md` §13); Unreal's port leaves it empty.
 
 `sessionStartFor` is public so that a test reads the start exactly as `start` hands it to the runtime, which does not expose it:
 `HostAttachPort.TheSessionStartCarriesTheRequestedStepOrOneTick` checks that a requested 0.016666999086737633 s is handed on
@@ -117,9 +121,16 @@ component it holds while the runner creates the bodies
 isAuthority)` runs (A5): Unreal checks the fold there and runs the game's afterBodiesCreated
 (`og-simulation-ue: Source/OGSimulationUnreal/UESimulationSession.h:436-451`). The Std body is empty.
 
-**The local index.** An entity carries `localIndex` and the request carries it to the runtime, so the authority registers a
-client's second local player under its own index (local co-op, task 51). Until task 51 every entity's index is 0, and the Std
-host keeps today's connection handling behind one function, `StdSessionHost::admitConnections`, which task 51 replaces.
+**The local index.** An entity carries `localIndex` and `requestFor` copies it into the request, so the authority registers a
+client's second local player under its own index (local co-op). og-sim-net's roster keys a character by its owner and local
+index, so without the copy a connection's second character registers as index 0 and the roster refuses it
+`[Roster.Refused] … reason=DuplicateOwnerSlot` (og-brawler-bevy task 51b's control (a)). Since task 51b the Std host seats its
+players through og-sim-session's seat desk (`StdSessionHost-rationale.md` §13).
+
+**Refused registrations (task 51b).** `pumpRegistrations(onRefused)` hands every entity whose attempt answered `Refused` to
+`onRefused`, after the pass over the pending entities; the pass still drops it, as before. `pumpRegistrations()` passes a no-op.
+The callback runs after the loop, so it may add or remove entities. The Std host frees the refused seat there and tells the desk
+(`spawnFailed`), which answers the client `SpawnFailed` (`StdSessionHost-rationale.md` §13).
 
 **The game's lookups (A3e).** `findHandle(simId)` and `forEachRegistered(fn(simId, handle))` give the engine's game the
 registered characters' handles (`HostPort-rationale.md` §6).

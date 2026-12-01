@@ -37,6 +37,9 @@ It is engine-free (std and og-sim headers only) and holds no pointers: the host 
 - Both tables cover the whole `uint8_t` range (`kSimIdCount` = 256), so every lookup is a direct index with no bounds check; a
   `static_assert` holds that. About 1 KiB in all.
 - **Invariant:** a registered id always has an entry. `markRegistered` checks it, and a Remove clears both together.
+- **`forEachEntry(fn)`** (og-brawler-bevy task 50) calls `fn` for every entry, in sim-id order: local and remote alike, a remote
+  one with its local index `kRosterNotLocal` (255). It is how an engine-free client lists the roster (`SimNetLink-rationale.md`
+  §8 has the locked form).
 
 ## §3 The verdict
 
@@ -117,6 +120,8 @@ How the client session's host hooks map onto it:
 
 - `Wait` before the Add (and for sim id 0), then `Ready` with the slot and local index, for a local and a remote entry;
 - `RoleMismatch` both ways, with the entry's values and the `[Roster.BindMismatch]` text;
+- `forEachEntry` on three entries added out of order, one local, lists all three in sim-id order with their slots and local
+  indices, and after a Remove the other two (task 50; seen failing with a `forEachEntry` that skips index 255);
 - Remove-then-EndPlay and EndPlay-then-Remove each unregister exactly once; ids never registered unregister nothing;
 - an id added again after its Remove gets the new slot, directly and through a mirror's second Snapshot;
 - `seedFrom` equals the incremental result after each message of a Snapshot, Add, Add, Remove, Remove script built by a

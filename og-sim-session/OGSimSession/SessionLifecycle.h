@@ -396,6 +396,9 @@ public:
 	UnregisterRelease requestUnregister(uint32_t simId, [[maybe_unused]] EntityKey entityKey)
 	{
 		m_threads.checkOp(SessionOp::RequestUnregister);
+		// ⛔G-11  docs/SessionLifecycle-guards.md
+		if (const auto found = m_queued.find(simId); found != m_queued.end() && !found->second.applied && !found->second.refused)
+			++m_abandonedAnswers[simId];
 		const bool queued = m_queued.erase(simId) != 0u;
 		const bool registered = m_registered.erase(simId) != 0u;
 		if (m_stepsStopped || (!queued && !registered))
@@ -426,10 +429,15 @@ public:
 		}
 		for (const LifecycleOutcome& outcome : outcomes)
 		{
+			if (consumeAbandonedAnswer(outcome))
+				continue;
 			if (const auto* registered = std::get_if<lifecycleOutcome::Registered>(&outcome))
 			{
 				if (const auto found = m_queued.find(registered->simId); found != m_queued.end())
+				{
+					found->second.appliedAfterRemoval = found->second.rosterRemoved;
 					found->second.applied = true;
+				}
 			}
 			else if (const auto* refused = std::get_if<lifecycleOutcome::Refused>(&outcome))
 			{
@@ -438,6 +446,12 @@ public:
 			}
 			else if (const auto* unregistered = std::get_if<lifecycleOutcome::Unregistered>(&outcome))
 			{
+				if (const auto own = m_ownUnregisters.find(unregistered->simId); own != m_ownUnregisters.end())
+				{
+					if (--own->second == 0u)
+						m_ownUnregisters.erase(own);
+					continue;
+				}
 				if (m_unregisterPending.erase(unregistered->simId) != 0u)
 					onOutcome(outcome);
 			}
@@ -497,6 +511,8 @@ public:
 			m_port.drainWhileStopped();
 		}
 		pollOutcomes(onOutcome);
+		m_abandonedAnswers.clear();
+		m_ownUnregisters.clear();
 		m_unregisterPending.clear();
 		m_registered.clear();
 		unmarkQueued(m_port.bindings());
@@ -514,9 +530,10 @@ public:
 private:
 	struct QueuedRegistration
 	{
-		bool applied       = false;
-		bool refused       = false;
-		bool rosterRemoved = false;
+		bool applied             = false;
+		bool refused             = false;
+		bool rosterRemoved       = false;
+		bool appliedAfterRemoval = false;
 	};
 
 	using QueuedMap = std::unordered_map<uint32_t, QueuedRegistration>;
@@ -525,8 +542,18 @@ private:
 	{
 		const uint32_t id = queued->first;
 		const QueuedRegistration record = queued->second;
+		// ⛔G-09  docs/SessionLifecycle-guards.md
+		if (record.rosterRemoved && !record.applied && !record.refused)
+			return RegisterStatus::Pending;
 		if (record.refused || record.rosterRemoved)
 		{
+			// ⛔G-10  docs/SessionLifecycle-guards.md
+			if (record.appliedAfterRemoval)
+			{
+				++m_ownUnregisters[id];
+				const std::scoped_lock lock(m_mutex);
+				m_requests.push_back(id);
+			}
 			if (Bindings* const bindings = m_port.bindings(); bindings != nullptr && id <= 0xFFu)
 				bindings->markUnregistered(static_cast<uint8_t>(id));
 			char line[sessionLifecycleLines::kLineBytes];
@@ -595,6 +622,23 @@ private:
 		post(lifecycleOutcome::Registered{ id, 0u });
 	}
 
+	bool consumeAbandonedAnswer(const LifecycleOutcome& outcome)
+	{
+		uint32_t simId = 0u;
+		if (const auto* registered = std::get_if<lifecycleOutcome::Registered>(&outcome))
+			simId = registered->simId;
+		else if (const auto* refused = std::get_if<lifecycleOutcome::Refused>(&outcome))
+			simId = refused->simId;
+		else
+			return false;
+		const auto found = m_abandonedAnswers.find(simId);
+		if (found == m_abandonedAnswers.end())
+			return false;
+		if (--found->second == 0u)
+			m_abandonedAnswers.erase(found);
+		return true;
+	}
+
 	void unmarkQueued(Bindings* bindings)
 	{
 		for (const auto& entry : m_queued)
@@ -624,6 +668,8 @@ private:
 	QueuedMap                     m_queued;
 	std::unordered_set<uint32_t>  m_registered;
 	std::unordered_set<uint32_t>  m_unregisterPending;
+	std::unordered_map<uint32_t, uint32_t> m_abandonedAnswers;
+	std::unordered_map<uint32_t, uint32_t> m_ownUnregisters;
 	bool                          m_stepsStopped = false;
 	std::atomic<bool>             m_inStoppedDrain{ false };
 	std::unordered_set<uint32_t>  m_systemsNotified;
@@ -1383,6 +1429,9 @@ public:
 	{
 		m_threads.checkOp(SessionOp::TryRegister);
 		const uint32_t id = request.simId;
+		// ⛔G-12  docs/SessionLifecycle-guards.md
+		if (m_abandonedAnswers.find(id) != m_abandonedAnswers.end())
+			return RegisterStatus::Pending;
 		auto it = m_pending.find(id);
 		if (it == m_pending.end())
 			it = m_pending.emplace(id, Registration{ std::make_shared<Simulatable>(std::move(simulatable)) }).first;
@@ -1444,6 +1493,8 @@ public:
 		const bool bodiesHeld = registered || (pendingOnRunner && (pending->second.bodiesBound || pending->second.runnerBusy));
 		const uint64_t entityBodyKey = m_port.bodyKeyOf(entityKey);
 		const uint64_t key = registered ? knownKey->second : pendingOnRunner ? pending->second.bodyKey : entityBodyKey;
+		if (pendingOnRunner && pending->second.runnerBusy)
+			m_abandonedAnswers.insert(simId);
 		if (pendingOnRunner)
 			m_pending.erase(pending);
 		if (registered)
@@ -1480,6 +1531,8 @@ public:
 		for (const LifecycleOutcome& outcome : outcomes)
 		{
 			onOutcome(outcome);
+			if (consumeAbandonedAnswer(outcome))
+				continue;
 			if (const auto* registered = std::get_if<lifecycleOutcome::Registered>(&outcome))
 			{
 				if (Registration* const record = pendingRecord(registered->simId))
@@ -1565,6 +1618,21 @@ private:
 	{
 		const auto found = m_pending.find(simId);
 		return found != m_pending.end() ? &found->second : nullptr;
+	}
+
+	bool consumeAbandonedAnswer(const LifecycleOutcome& outcome)
+	{
+		const std::optional<uint32_t> simId = std::visit([](const auto& answer) -> std::optional<uint32_t>
+		{
+			using AnswerT = std::remove_cvref_t<decltype(answer)>;
+			if constexpr (std::is_same_v<AnswerT, lifecycleOutcome::Registered> || std::is_same_v<AnswerT, lifecycleOutcome::Refused>
+				|| std::is_same_v<AnswerT, lifecycleOutcome::BodiesBound> || std::is_same_v<AnswerT, lifecycleOutcome::BodiesPending>
+				|| std::is_same_v<AnswerT, lifecycleOutcome::BodiesUnresolvable>)
+				return answer.simId;
+			else
+				return std::nullopt;
+		}, outcome);
+		return simId.has_value() && m_abandonedAnswers.erase(*simId) != 0u;
 	}
 
 	void recordSlot(uint64_t bodyKey, uint32_t slot)
@@ -1678,5 +1746,6 @@ private:
 	std::unordered_map<uint32_t, uint64_t>       m_bodyKeysById;
 	std::unordered_map<uint64_t, uint32_t>       m_slotsByKey;
 	std::unordered_set<uint32_t>                 m_systemsNotified;
+	std::unordered_set<uint32_t>                 m_abandonedAnswers;
 };
 } // namespace ogsession

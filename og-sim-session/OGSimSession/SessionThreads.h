@@ -55,6 +55,8 @@ enum class SessionOp : uint8_t
 	LatencyForget,
 	LatencyPostTickFlush,
 	LatencyWindow,
+	ExchangePlayerEvents,
+	PollPlayerEvents,
 	Count,
 };
 
@@ -99,6 +101,8 @@ inline constexpr SessionThreadTable kPredictionThreads{ {
 	{ SessionOp::LatencyForget,           SessionThread::Frame },
 	{ SessionOp::LatencyPostTickFlush,    SessionThread::Frame },
 	{ SessionOp::LatencyWindow,           SessionThread::Frame },
+	{ SessionOp::ExchangePlayerEvents,    std::nullopt },
+	{ SessionOp::PollPlayerEvents,        std::nullopt },
 } };
 
 inline constexpr SessionThreadTable kAuthorityThreads{ {
@@ -132,6 +136,8 @@ inline constexpr SessionThreadTable kAuthorityThreads{ {
 	{ SessionOp::LatencyForget,           SessionThread::Frame },
 	{ SessionOp::LatencyPostTickFlush,    SessionThread::Frame },
 	{ SessionOp::LatencyWindow,           SessionThread::Frame },
+	{ SessionOp::ExchangePlayerEvents,    SessionThread::Step },
+	{ SessionOp::PollPlayerEvents,        SessionThread::Frame },
 } };
 
 namespace sessionThreadTable
@@ -199,6 +205,14 @@ static_assert(sessionThreadTable::latencyDoorsKeepTheirSide(kPredictionThreads)
 	"and end) never run on the frame thread, and its frame doors (the wrap, the forget, the post-tick flush, the window) never "
 	"run off it (og-session-runtime task 37; the server host's wire sample left the frame doors in task 39, when the authority's "
 	"round trip moved to the runner)");
+
+static_assert(!kPredictionThreads[static_cast<std::size_t>(SessionOp::ExchangePlayerEvents)].thread.has_value()
+		&& !kPredictionThreads[static_cast<std::size_t>(SessionOp::PollPlayerEvents)].thread.has_value()
+		&& kAuthorityThreads[static_cast<std::size_t>(SessionOp::ExchangePlayerEvents)].thread == SessionThread::Step
+		&& kAuthorityThreads[static_cast<std::size_t>(SessionOp::PollPlayerEvents)].thread == SessionThread::Frame,
+	"kPredictionThreads, kAuthorityThreads: the local-player desk is an authority's alone (a client has no row for it); its "
+	"exchange with og-sim-net's server runs on the runner after the server's drain, where the server's events and refusals "
+	"live, and its poll, which calls the host, runs on the frame thread (og-brawler-bevy task 51)");
 
 class SessionThreadChecks
 {

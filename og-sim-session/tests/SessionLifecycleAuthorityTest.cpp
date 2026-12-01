@@ -9,6 +9,7 @@
 #include "OGTickDriver/TickDriverThreadContext.h"
 
 #include <algorithm>
+#include <atomic>
 #include <condition_variable>
 #include <cstdint>
 #include <cstdio>
@@ -148,10 +149,14 @@ public:
 	{
 		m_recorder.add(eventOf("bodies.release", id));
 		m_slots.erase(key);
+		if (whileReleasing)
+			whileReleasing();
 	}
 
 	size_t held() const { return m_slots.size(); }
 	bool   holds(uint64_t key) const { return m_slots.find(key) != m_slots.end(); }
+
+	std::function<void()> whileReleasing;
 
 private:
 	bool isTaken(uint32_t slot) const
@@ -704,6 +709,7 @@ struct NetPort
 	Server* server() { return &world->server; }
 	Idle*   idle() { return nullptr; }
 	void    runRunnerRequests() { lifecycle->applyRequests(); }
+	void    exchangePlayerEvents(Server&) {}
 	void    applyUnregisterRequests(NoLanes::Client&) {}
 	void    publishPresentation() {}
 	double  nowSeconds() const { return 0.0; }
@@ -1168,6 +1174,95 @@ TEST_CASE("SessionLifecycleAuthority.ThreeRegistersInOneWakeKeepTheirOrder", "[S
 	const Events order = { "server.registerCharacter 1 0", "server.registerCharacter 2 1", "server.registerCharacter 3 2",
 		"server.drain", "server.registered 1", "manager.notifyRegistered 1", "bodies.onRegistered 1", "server.registered 2" };
 	CHECK(thirdWake == order);
+}
+
+TEST_CASE("SessionLifecycleAuthority.AnAbandonedRegistrationsLateAnswerIsNotTheNextRegistrationsAnswer", "[Session][SessionLifecycle]")
+{
+	Pawn first = pawnAt(0x7000u, 6u, 0u);
+	Pawn second = pawnAt(0x7100u, 8u, 0u);
+	const auto expectRegisteredOnceAndReleased = [&first, &second](Rig<NewSession>& rig, Status status)
+	{
+		CHECK(std::string(status == Status::Ready ? "Ready" : status == Status::Refused ? "Refused" : "Pending") == "Ready");
+		CHECK(rig.world.server.inStorage(1u));
+		CHECK(rig.session.slotFor(second).has_value());
+		CHECK(rig.world.bodies.holds(second.key));
+		CHECK_FALSE(rig.world.bodies.holds(first.key));
+		CHECK(rig.session.heldComponents() == 0u);
+		rig.unregister(1u, &second);
+		rig.wake();
+		rig.collect();
+		const Events events = rig.world.recorder.take();
+		CHECK(countOf(events, "server.registered 1") == 1u);
+		CHECK(countOf(events, "manager.notifyRegistered 1") == 1u);
+		CHECK(countOf(events, "manager.notifyUnregistered 1") == 1u);
+		CHECK(rig.world.bodies.held() == 0u);
+		CHECK(rig.world.server.storageSize() == 0u);
+		return 1;
+	};
+	int expectations = 0;
+	SECTION("the abandoned registration's Refused, from the server's drain")
+	{
+		Rig<NewSession> rig;
+		for (uint8_t other = 100u; other < 100u + ogsimnet::kRosterMaxEntries; ++other)
+			rig.world.server.occupyRoster(other, std::nullopt, 0u);
+		CHECK(rig.tryRegister(1u, first) == Status::Pending);
+		rig.wake();
+		CHECK(rig.tryRegister(1u, first) == Status::Pending);
+		CHECK(rig.tryRegister(1u, first) == Status::Pending);
+		rig.unregister(1u, &first);
+		CHECK(rig.tryRegister(1u, second) == Status::Pending);
+		rig.wake();
+		rig.world.server.vacateRoster(100u);
+		const Status status = registerToEnd(rig, 1u, second);
+		CHECK(rig.world.recorder.count("server.refused.full 1") == 1u);
+		expectations += expectRegisteredOnceAndReleased(rig, status);
+	}
+	SECTION("the abandoned body request's BodiesBound, polled while the runner's wake is between two requests")
+	{
+		Rig<NewSession> rig;
+		CHECK(rig.tryRegister(1u, first) == Status::Pending);
+		rig.unregister(1u, &first);
+		CHECK(rig.tryRegister(1u, second) == Status::Pending);
+		std::atomic<bool> paused{ false };
+		std::atomic<bool> resume{ false };
+		rig.world.bodies.whileReleasing = [&paused, &resume]
+		{
+			paused.store(true);
+			while (!resume.load())
+				std::this_thread::yield();
+		};
+		std::thread waker([&rig] { rig.wake(); });
+		while (!paused.load())
+			std::this_thread::yield();
+		CHECK(rig.tryRegister(1u, second) == Status::Pending);
+		CHECK(rig.tryRegister(1u, second) == Status::Pending);
+		resume.store(true);
+		waker.join();
+		rig.world.bodies.whileReleasing = nullptr;
+		const Status status = registerToEnd(rig, 1u, second);
+		CHECK(rig.world.recorder.count("server.refused.simIdLive 1") == 0u);
+		expectations += expectRegisteredOnceAndReleased(rig, status);
+	}
+	CHECK(expectations == 1);
+}
+
+TEST_CASE("SessionLifecycleAuthority.AnUnregisterWithNoRunnerRequestInFlightLetsTheIdRegisterAgain", "[Session][SessionLifecycle]")
+{
+	Pawn first = pawnAt(0x7200u, 6u, 0u);
+	Pawn second = pawnAt(0x7300u, 8u, 0u);
+	Rig<NewSession> rig;
+	CHECK(rig.tryRegister(1u, first) == Status::Pending);
+	rig.wake();
+	CHECK(rig.tryRegister(1u, first) == Status::Pending);
+	rig.unregister(1u, &first);
+	rig.wake();
+	const Status status = registerToEnd(rig, 1u, second);
+	CHECK(std::string(status == Status::Ready ? "Ready" : status == Status::Refused ? "Refused" : "Pending") == "Ready");
+	rig.unregister(1u, &second);
+	rig.wake();
+	rig.collect();
+	CHECK(rig.world.bodies.held() == 0u);
+	CHECK(rig.world.server.storageSize() == 0u);
 }
 
 TEST_CASE("SessionLifecycleAuthority.FiveHundredScriptsMatchTheTranscription", "[Session][SessionLifecycle]")

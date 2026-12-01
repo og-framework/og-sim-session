@@ -60,7 +60,7 @@ wake.
 | door | thread op (§4) | what it calls, in order | was |
 |---|---|---|---|
 | `sampleInput()` | `SampleInput` | the host's `sampleInput()` (the game's engine hook) | the binding's walk over the registered characters |
-| `beforePump(host, rate)` | `RateDoor` | prediction (a clock and a predicting manager): `clock->beforePredictionPump(host, rate)`, return; otherwise `clock->noteAuthorityRateDoor(host, rate)` if there is a clock, then `netHooks().beforePump()` (the runner requests, then og-sim-net's drain) | `beforePump_Owner` |
+| `beforePump(host, rate)` | `RateDoor` | prediction (a clock and a predicting manager): `clock->beforePredictionPump(host, rate)`, return; otherwise `clock->noteAuthorityRateDoor(host, rate)` if there is a clock, then `netHooks().beforePump()` (the runner requests, then og-sim-net's drain and the local-player desk's exchange) | `beforePump_Owner` |
 | `onFrameStepsDue(tick, steps)` | `FrameProbe` | the host's frame probe (PROBE A, the Unreal session's `onFrameStepsDue_Step`) | the same |
 | `receiveForStep()` | `DrainInbox` | `netHooks().receiveForStep()` (the unregister requests, then the lanes' drain) | `receiveForClientStep_Step` |
 | `onStepStarted(seconds)` | `Send` | the stamp `stampAfterStep_Internal(seconds)`, then `netHooks().afterCapture()` (the send at capture) | the binding's stamp, then `afterClientCapture_Step` |
@@ -98,9 +98,11 @@ requirement). The runtime asserts the four again on the type its tick backend ho
 - **The order test.** A recording double (a host, a clock, a display, the stamps, a port with lanes, a client, a server with
   correction channels, an idle) drives one prediction frame with two steps and one authority wake with two steps through this
   class and the real `SessionNetHooks`, in og-tickdriver's call order. The recorded events equal a list transcribed from the
-  Unreal code at the task's step (a), each entry with its file and line (17 events for the frame, 25 for the wake).
+  Unreal code at the task's step (a), each entry with its file and line (17 events for the frame, 25 for the wake). Since
+  og-brawler-bevy task 51 the wake has 26: the port's `exchangePlayerEvents` follows the drain, a call the Unreal code did not
+  have (`SessionNetHooks-rationale.md` §2).
   Seen failing: the capture's send before the stamp fails entries 5, 6, 11 and 12; `publishClock` after `afterInlineBatch`
-  fails entries 19 and 20.
+  fails entries 19 and 20 (20 and 21 since the wake's new entry 3).
 - Without a server the authority releases nothing and idles `Unavailable`; an unbound client steps without receiving or
   sending; the correction tick is read from the buffer's header only once the header is written.
 - Hidden death cases: a step door on a client's frame thread (the thread check), the authority's first batch at tick 0 with a

@@ -54,7 +54,7 @@ namespace simNetClock
 	inline constexpr size_t kStampBytes = sizeof(uint64_t);
 	inline constexpr size_t kPingBytes = simEnvelope::kHeaderBytes + kStampBytes;
 	inline constexpr size_t kPongBytes = simEnvelope::kHeaderBytes + 3u * kStampBytes + 2u * sizeof(uint32_t);
-	inline constexpr uint8_t kSampleRecordVersion = 2u;
+	inline constexpr uint8_t kSampleRecordVersion = 0x80u;
 	inline constexpr size_t kSampleRecordBytes = simEnvelope::kHeaderBytes + 6u * kStampBytes + 2u * sizeof(uint32_t);
 
 	static_assert(sizeof(double) == sizeof(uint64_t) && std::numeric_limits<double>::is_iec559,

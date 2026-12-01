@@ -6,10 +6,11 @@ than reused. The reasoning lives in `SessionLifecycle-rationale.md`.
 
 **If this file and the source disagree, the source is authoritative and this file is stale.**
 
-Every entry here moved from `UESimulationSession-guards.md` (OGSimulationUnreal) with the code it marks: G-01 to G-05 by
+G-01 to G-08 moved from `UESimulationSession-guards.md` (OGSimulationUnreal) with the code they mark: G-01 to G-05 by
 og-session-runtime task 29, when the prediction role's registration and unregistration left the Unreal session for this
-engine-free header; G-06 to G-08 by task 30, the authority's (`SessionAuthorityLifecycle`). Each entry
-names its old id; those ids are retired there with this file's id as their successor. What the compiler or a check holds is not
+engine-free header; G-06 to G-08 by task 30, the authority's (`SessionAuthorityLifecycle`). Each of them
+names its old id; those ids are retired there with this file's id as their successor. G-09 to G-12 are new, from og-brawler-bevy
+task 74b (which answer belongs to which registration; rationale §4.1, §5.1 and §10.6). What the compiler or a check holds is not
 here: each door's thread (its first statement, `SessionThreadChecks::checkOp` against `SessionThreads.h`'s table, the drain's
 hooks against the inbox row or, inside the teardown's stopped drain, the stopped-drain row), the role (an `OG_CHECK` in the
 constructor), the port (three concepts with one negative per requirement), and, in the Unreal adapter, each line's category and
@@ -223,3 +224,143 @@ before `facade.unregister`).
 task 29), moved by og-session-runtime task 30. The Unreal session's `onSimNetLifecycleUnregistering` forwards here; the og-sim-net
 server's host that calls it is og-sim-net's `SimNetServerHostCore` since og-session-runtime task 31a, through Unreal's
 `UESimNetServerHostPort` (`UESimNetHost.h`), until task 31 moves that host into the runtime.*
+
+---
+
+## G-09 — a roster Remove does not finish a queued registration before the registration's own job has answered
+
+**Tag site:** `SessionLifecycle.h`, `finishQueued`, directly above
+`if (record.rosterRemoved && !record.applied && !record.refused)`, which answers `Pending`.
+
+**The prohibition.** ⛔ While the record has seen its id's `RosterRemoved` but neither `Registered` nor `Refused`, the finish
+answers `Pending` and waits for the job's answer. Do not refuse on the roster Remove alone, and do not drop this test.
+
+**What breaks if the edit is made.** The record is erased while its job still sits in og-sim-net's client queue. If the roster
+added the id back before that job applies, the job applies on the new channel: og-sim-net registers the character and the
+executor is told, but nothing on the frame thread knows of it any more, so no unregistration is ever queued (the teardown queues
+only `m_queued` and `m_registered`). The character stays registered in og-sim-net's client for the rest of the session.
+`SessionLifecycle.ARosterRemoveAndReAddWhileTheRegistrationWaitsInTheQueue`, section "the finish runs after the roster Remove and
+before the registration's job applies", fails (seen: task 74b's poison `p1_wait_only`).
+
+**What breaks if the tag moves.** Nothing mechanical. og-sim-net's roster never reuses a sim id (`RosterAuthority::add`), so a
+conforming server never re-adds the id; the wait matters only to a roster source that does, and it happens only in the race
+(a serial script answers the job in the drain before the inbox's Remove).
+
+*og-brawler-bevy task 74b (task 74's mechanism 1).*
+
+---
+
+## G-10 — a registration that applied after its id's roster Remove is unregistered through the queue when it is refused
+
+**Tag site:** `SessionLifecycle.h`, `finishQueued`, directly above `if (record.appliedAfterRemoval)`, which counts the post in
+`m_ownUnregisters[id]` and posts the id to `m_requests`.
+
+**The prohibition.** ⛔ When the finish refuses a record whose `Registered` came after its `RosterRemoved`, it posts the id as an
+unregistration request and counts it, and `pollOutcomes` takes that many `Unregistered` answers for the id out of the stream
+before it looks at `m_unregisterPending`. Do not drop the post, do not drop the count or its consumption, do not mark the
+post in `m_unregisterPending`, and do not set `appliedAfterRemoval` from anything but that order of the two answers
+(`pollOutcomes`, on `Registered`).
+
+**What breaks if the edit is made.**
+* The post dropped: the job applied on a channel the roster added back after the Remove. og-sim-net holds the character, the
+  executor was told (`notifyRegistered`), and the finish answers `Refused`, so nothing ever unregisters it: no executor notify
+  of the removal, and og-sim-net's client keeps the id. Both sections of
+  `SessionLifecycle.ARosterRemoveAndReAddWhileTheRegistrationWaitsInTheQueue` fail (seen: poison `p1_push_only`).
+* Posted on every refusal, not only after that order: an unregistration reaches og-sim-net for a registration it refused, or one
+  its roster Remove already unregistered (the job applied, then the Remove, in the same or a later drain).
+  `SessionLifecycle.ThousandSerializedScriptsMatchTheTranscription` then differs from the transcription (seen: poison
+  `g10_push_always`, seed 31).
+
+* The count, or its consumption, dropped: the post's `Unregistered` reaches `m_unregisterPending`. If a newer registration of
+  the id was queued and abandoned meanwhile, its unregistration is pending there, the adapter holds its component (`⛔G-03`),
+  and the post's answer releases that hold one step before the newer job applies and is unregistered.
+  `SessionLifecycle.TheG10UnregistrationsAnswerIsNotANewerUnregistrationsAnswer` fails at `heldAfterG10Answer` (seen: task 74b
+  rework 1's poisons `rw1_no_own_count` and `rw1_no_own_consume`).
+* The post also marked in `m_unregisterPending` (the review's `m6_push_marks_pending`): the count takes the post's answer, the
+  pending entry stays, and a later roster Remove of a newer, `Ready` registration of the id is dropped as "pending", so the
+  adapter never runs its host work for it.
+  `SessionLifecycle.AfterTheG10UnregistrationTheNextRegistrationsRosterRemoveReachesTheAdapter` fails at
+  `registeredAfterRemove` (seen).
+
+**Why the count takes the right answer.** The post enters `m_requests` before any later `requestUnregister` of the id pushes
+there; `applyRequests` enqueues `m_requests` in order; og-sim-net's client queue is FIFO and one drain thread posts each
+`Unregistered` from its job's `applied` hook. So the post's `Unregistered` comes before the answer of any unregistration
+requested after it.
+
+**What breaks if the tag moves.** Nothing mechanical. The post's `Unregistered` is never handed to the adapter, which holds
+nothing for a refused registration. The teardown clears the counts after its stopped drain and its poll.
+
+*og-brawler-bevy task 74b (task 74's mechanism 1); the count by its rework 1 (review finding F1).*
+
+---
+
+## G-11 — an unregistration that abandons a queued registration counts the job's answer that is still to come
+
+**Tag site:** `SessionLifecycle.h`, `requestUnregister`, directly above the test of `m_queued` that increments
+`m_abandonedAnswers[simId]`.
+
+**The prohibition.** ⛔ When `requestUnregister` erases a queued record whose answer has not been polled (neither `applied` nor
+`refused`), count it, and let `pollOutcomes` skip that many `Registered` and `Refused` answers for the id before any record
+sees them (`consumeAbandonedAnswer`). Do not drop the count, do not skip after the record lookup, and do not count a record
+whose answer was already polled.
+
+**What breaks if the edit is made.** `pollOutcomes` matches an answer to a record by id alone. The abandoned job still answers, and
+the answer goes to whatever record the id has by then: a newer registration of the same id. A stale `Refused` makes the newer
+one refused though og-sim-net then applies it, so it is never unregistered (the character stays registered in og-sim-net's
+client, `notifyRegistered` without `notifyUnregistered`); a stale `Registered` marks it applied before its own job has answered.
+`SessionLifecycle.AnAbandonedRegistrationsLateAnswerIsNotTheNextRegistrationsAnswer` fails (seen: poisons `p2_whole` and
+`p2_skip_only`). Counting a record whose answer was already polled swallows the newer registration's own answer, and it stays
+`Pending` for good, since no other answer for the id is coming:
+- an `applied` record: `SessionLifecycle.AnUnregisterAfterTheAnswerWasPolledLeavesTheNextRegistrationsAnswer` fails (seen:
+  poison `g11_count_polled`);
+- a `refused` record: `SessionLifecycle.AnUnregisterAfterTheRefusalWasPolledLeavesTheNextRegistrationsAnswer` fails (seen: the
+  review's `m5b_count_ignores_refused`, task 74b rework 1).
+
+**Why skipping in order is right here.** One drain thread applies og-sim-net's client queue in order
+(`DeferredLifecycleQueue::applyPending` is FIFO) and posts each job's answer from its `applied` hook, and only the frame thread
+polls. An abandoned job entered the queue before any newer registration of its id, so its answer comes first.
+
+**What breaks if the tag moves.** Nothing mechanical. The teardown clears the counts after its stopped drain and its poll, which
+answer every job still queued.
+
+*og-brawler-bevy task 74b (task 74's mechanism 2).*
+
+---
+
+## G-12 — the authority registers no new record for an id while an abandoned request's answer is still to come
+
+**Tag site:** `SessionLifecycle.h`, `SessionAuthorityLifecycle::tryRegister`, directly above
+`if (m_abandonedAnswers.find(id) != m_abandonedAnswers.end())`, which answers `Pending`.
+
+**The prohibition.** ⛔ `requestUnregister` records an id whose record it erases while a runner request is in flight
+(`runnerBusy`); `pollOutcomes` lifts it on that request's answer, whichever kind it is, before any record sees it; until then
+`tryRegister` answers `Pending` for the id and creates no record. Do not drop the wait, do not replace it with the prediction's
+count-and-skip alone (`⛔G-11`), do not drop the skip in `pollOutcomes`, and do not record an id whose erased record has no
+request in flight: the insert is guarded by `runnerBusy` (`if (pendingOnRunner && pending->second.runnerBusy)` in
+`requestUnregister`), because only a request in flight will answer and lift the wait.
+
+**What breaks if the edit is made.**
+* The wait and the skip dropped (task 74b's poison `p3_whole`, the code before it): the abandoned request's answer lands on the
+  newer record. A stale `Refused` (the server's roster refused the abandoned registration) refuses the newer registration and
+  leaves the bodies its own request bound (`bodies.held() == 1`). A stale `BodiesBound` polled while the runner's wake is between
+  two requests frees the newer record's runner while its own body request is still in flight; its next answer frees it again
+  while its `Register` is in flight, the frame posts a second `Register`, og-sim-net refuses that one (`simIdLive`) and the
+  newer record is refused: the character stays registered with og-sim-net's server and the executor is never told of its
+  removal.
+* The wait alone dropped (`p3_count_only`): the skip may take the wrong answer. In one wake the runner posts a newer record's
+  `BodiesBound` while it runs the requests, and og-sim-net's drain posts the abandoned `Register`'s `Refused` or `Registered`
+  after them (`SessionNetHooks::beforePump`), so the answers of two records of one id do not arrive in request order.
+* The skip dropped (`p3_skip_only`): the id waits for ever.
+* The insert made for every erased record, busy or not (the review's `m13_auth_insert_always`): a record whose bodies were
+  bound and whose answers were all polled has no request in flight, so no answer comes and the id waits for ever: it can never
+  be registered again. `SessionLifecycleAuthority.AnUnregisterWithNoRunnerRequestInFlightLetsTheIdRegisterAgain` fails,
+  `"Pending" == "Ready"` after twelve frames (seen, task 74b rework 1).
+
+`SessionLifecycleAuthority.AnAbandonedRegistrationsLateAnswerIsNotTheNextRegistrationsAnswer` fails in both sections for
+`p3_whole` and `p3_skip_only`, and in the `Refused` section for `p3_count_only`.
+
+**What breaks if the tag moves.** Nothing mechanical. A record is busy with one request at a time and each request answers once,
+so an id waits for at most one answer. Once the runner has stopped, `tryRegister` answers `Pending` anyway.
+
+*og-brawler-bevy task 74b (assumption A6 of task 74's report); the `runnerBusy` condition by its rework 1 (review finding F2).
+What ends the wait: `SessionLifecycle-rationale.md` §10.6.*

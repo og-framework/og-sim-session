@@ -802,6 +802,7 @@ struct NetPort
 	Server* server() { return nullptr; }
 	Idle*   idle() { return nullptr; }
 	void    runRunnerRequests() {}
+	void    exchangePlayerEvents(Server&) {}
 	void    applyUnregisterRequests(FakeClient& client) { lifecycle->applyRequests(client); }
 	void    publishPresentation() {}
 	double  nowSeconds() const { return 0.0; }
@@ -1539,6 +1540,239 @@ TEST_CASE("SessionLifecycle.AnUnregisterWhileARegisterIsQueued", "[Session][Sess
 	CHECK(countOf(newEvents, "notifyUnregistered 2") == 0u);
 	CHECK(countOf(newEvents, "backend.release 2") == 1u);
 	CHECK(countOf(newEvents, "hostOnly 2 keep") == 1u);
+}
+
+TEST_CASE("SessionLifecycle.ARosterRemoveAndReAddWhileTheRegistrationWaitsInTheQueue", "[Session][SessionLifecycle]")
+{
+	const auto reAddScript = [](Rig<NewSession>& rig, bool finishBeforeTheApply)
+	{
+		rig.world.client.addToRoster(4u, /*isLocal=*/false);
+		rig.step();
+		std::atomic<bool> paused{ false };
+		std::atomic<bool> resume{ false };
+		rig.world.client.betweenQueueAndInbox = [&paused, &resume]
+		{
+			paused.store(true);
+			while (!resume.load())
+				std::this_thread::yield();
+		};
+		rig.stepThread.start([&rig] { rig.session.step(); });
+		while (!paused.load())
+			std::this_thread::yield();
+		CHECK(rig.tryRegister(4u, false) == Status::Pending);
+		rig.world.client.removeFromRoster(4u);
+		rig.world.client.addToRoster(4u, /*isLocal=*/false);
+		resume.store(true);
+		rig.stepThread.wait();
+		rig.world.client.betweenQueueAndInbox = nullptr;
+		if (!finishBeforeTheApply)
+			rig.step();
+		Status status = Status::Pending;
+		for (int frame = 0; frame < 4 && status == Status::Pending; ++frame)
+		{
+			status = rig.tryRegister(4u, false);
+			rig.step();
+		}
+		rig.step();
+		rig.session.collectLifecycleOutcomes_GameThread();
+		rig.session.teardownImmediateClient_GameThread();
+		return status;
+	};
+	const auto expectUnregisteredOnce = [](Rig<NewSession>& rig, Status status)
+	{
+		const Events events = rig.world.recorder.take();
+		CHECK(std::string(nameOf(status)) == "Refused");
+		CHECK(countOf(events, "facade.register 4") == 1u);
+		CHECK(countOf(events, "notifyRegistered 4") == 1u);
+		CHECK(countOf(events, "notifyUnregistered 4") == 1u);
+		CHECK(countOf(events, "facade.unregister 4") == 1u);
+		CHECK(precedes(events, "notifyUnregistered 4", "facade.unregister 4"));
+		CHECK(countOf(events, "log Error tryRegister: id=4: the og-sim-net client's queued registration did not hold (the "
+			"roster removed it); the character stays unsimulated") == 1u);
+		CHECK_FALSE(rig.world.client.anyRegistered());
+		CHECK(rig.world.bindings.registeredIds().empty());
+		CHECK(rig.session.pendingUnregisterCount() == 0u);
+		return 1;
+	};
+	int expectations = 0;
+	SECTION("the finish sees the roster Remove and the registration's answer in one poll")
+	{
+		Rig<NewSession> rig;
+		const Status status = reAddScript(rig, /*finishBeforeTheApply=*/false);
+		expectations += expectUnregisteredOnce(rig, status);
+	}
+	SECTION("the finish runs after the roster Remove and before the registration's job applies")
+	{
+		Rig<NewSession> rig;
+		const Status status = reAddScript(rig, /*finishBeforeTheApply=*/true);
+		expectations += expectUnregisteredOnce(rig, status);
+	}
+	CHECK(expectations == 1);
+}
+
+TEST_CASE("SessionLifecycle.AnAbandonedRegistrationsLateAnswerIsNotTheNextRegistrationsAnswer", "[Session][SessionLifecycle]")
+{
+	Rig<NewSession> rig;
+	rig.world.client.addToRoster(4u, /*isLocal=*/false);
+	rig.step();
+	rig.tryRegister(4u, false);
+	rig.step();
+	REQUIRE(rig.tryRegister(4u, false) == Status::Ready);
+	rig.session.unregisterFromNewFramework(4u);
+	CHECK(rig.tryRegister(4u, false) == Status::Pending);
+	rig.session.unregisterFromNewFramework(4u);
+	rig.session.collectLifecycleOutcomes_GameThread();
+	rig.step();
+	CHECK(rig.tryRegister(4u, false) == Status::Pending);
+	rig.session.collectLifecycleOutcomes_GameThread();
+	rig.step();
+	Status status = Status::Pending;
+	for (int frame = 0; frame < 4 && status == Status::Pending; ++frame)
+	{
+		status = rig.tryRegister(4u, false);
+		rig.step();
+	}
+	rig.session.collectLifecycleOutcomes_GameThread();
+	rig.session.teardownImmediateClient_GameThread();
+
+	const Events events = rig.world.recorder.take();
+	CHECK(std::string(nameOf(status)) == "Ready");
+	CHECK(countOf(events, "apply.register.refused.registered 4") == 1u);
+	CHECK(countOf(events, "facade.register 4") == 2u);
+	CHECK(countOf(events, "notifyRegistered 4") == 2u);
+	CHECK(countOf(events, "notifyUnregistered 4") == 2u);
+	CHECK(countOf(events, "facade.unregister 4") == 2u);
+	CHECK_FALSE(rig.world.client.anyRegistered());
+	CHECK(rig.world.bindings.registeredIds().empty());
+	CHECK(rig.session.pendingUnregisterCount() == 0u);
+}
+
+TEST_CASE("SessionLifecycle.AnUnregisterAfterTheAnswerWasPolledLeavesTheNextRegistrationsAnswer", "[Session][SessionLifecycle]")
+{
+	const auto [oldEvents, newEvents] = runBoth([](auto& rig)
+	{
+		rig.world.client.addToRoster(4u, /*isLocal=*/false);
+		rig.step();
+		CHECK(rig.tryRegister(4u, false) == Status::Pending);
+		rig.step();
+		rig.session.collectLifecycleOutcomes_GameThread();
+		rig.session.unregisterFromNewFramework(4u);
+		rig.step();
+		CHECK(rig.tryRegister(4u, false) == Status::Pending);
+		rig.step();
+		CHECK(std::string(nameOf(rig.tryRegister(4u, false))) == "Ready");
+		rig.session.teardownImmediateClient_GameThread();
+	});
+	checkEqual(oldEvents, newEvents);
+	CHECK(countOf(newEvents, "facade.register 4") == 2u);
+	CHECK(countOf(newEvents, "notifyRegistered 4") == countOf(newEvents, "notifyUnregistered 4"));
+}
+
+TEST_CASE("SessionLifecycle.AnUnregisterAfterTheRefusalWasPolledLeavesTheNextRegistrationsAnswer", "[Session][SessionLifecycle]")
+{
+	Rig<NewSession> rig;
+	rig.world.client.addToRoster(4u, /*isLocal=*/false);
+	rig.step();
+	rig.world.client.preRegisterInFacade(4u);
+	CHECK(rig.tryRegister(4u, false) == Status::Pending);
+	rig.step();
+	rig.session.collectLifecycleOutcomes_GameThread();
+	rig.session.unregisterFromNewFramework(4u);
+	rig.step();
+	rig.session.collectLifecycleOutcomes_GameThread();
+	Status status = Status::Pending;
+	for (int frame = 0; frame < 4 && status == Status::Pending; ++frame)
+	{
+		status = rig.tryRegister(4u, false);
+		rig.step();
+	}
+	rig.session.collectLifecycleOutcomes_GameThread();
+	rig.session.teardownImmediateClient_GameThread();
+	const Events events = rig.world.recorder.take();
+	CHECK(countOf(events, "apply.register.refused.registered 4") == 1u);
+	CHECK(std::string(nameOf(status)) == "Ready");
+}
+
+TEST_CASE("SessionLifecycle.TheG10UnregistrationsAnswerIsNotANewerUnregistrationsAnswer", "[Session][SessionLifecycle]")
+{
+	Rig<NewSession> rig;
+	rig.world.client.addToRoster(4u, /*isLocal=*/false);
+	rig.step();
+	std::atomic<bool> paused{ false };
+	std::atomic<bool> resume{ false };
+	rig.world.client.betweenQueueAndInbox = [&paused, &resume]
+	{
+		paused.store(true);
+		while (!resume.load())
+			std::this_thread::yield();
+	};
+	rig.stepThread.start([&rig] { rig.session.step(); });
+	while (!paused.load())
+		std::this_thread::yield();
+	CHECK(rig.tryRegister(4u, false) == Status::Pending);
+	rig.world.client.removeFromRoster(4u);
+	rig.world.client.addToRoster(4u, /*isLocal=*/false);
+	resume.store(true);
+	rig.stepThread.wait();
+	rig.world.client.betweenQueueAndInbox = nullptr;
+	rig.step();
+	REQUIRE(std::string(nameOf(rig.tryRegister(4u, false))) == "Refused");
+	rig.step();
+	CHECK(rig.tryRegister(4u, false) == Status::Pending);
+	rig.session.unregisterFromNewFramework(4u);
+	CHECK(rig.session.pendingUnregisterCount() == 1u);
+	rig.session.collectLifecycleOutcomes_GameThread();
+	const size_t heldAfterG10Answer = rig.session.pendingUnregisterCount();
+	rig.step();
+	rig.session.collectLifecycleOutcomes_GameThread();
+	const size_t heldAfterOwnAnswer = rig.session.pendingUnregisterCount();
+	rig.session.teardownImmediateClient_GameThread();
+	const Events events = rig.world.recorder.take();
+	CHECK(heldAfterG10Answer == 1u);
+	CHECK(heldAfterOwnAnswer == 0u);
+	CHECK(countOf(events, "facade.register 4") == 2u);
+	CHECK(countOf(events, "facade.unregister 4") == 2u);
+	CHECK_FALSE(rig.world.client.anyRegistered());
+}
+
+TEST_CASE("SessionLifecycle.AfterTheG10UnregistrationTheNextRegistrationsRosterRemoveReachesTheAdapter", "[Session][SessionLifecycle]")
+{
+	Rig<NewSession> rig;
+	rig.world.client.addToRoster(4u, /*isLocal=*/false);
+	rig.step();
+	std::atomic<bool> paused{ false };
+	std::atomic<bool> resume{ false };
+	rig.world.client.betweenQueueAndInbox = [&paused, &resume]
+	{
+		paused.store(true);
+		while (!resume.load())
+			std::this_thread::yield();
+	};
+	rig.stepThread.start([&rig] { rig.session.step(); });
+	while (!paused.load())
+		std::this_thread::yield();
+	CHECK(rig.tryRegister(4u, false) == Status::Pending);
+	rig.world.client.removeFromRoster(4u);
+	rig.world.client.addToRoster(4u, /*isLocal=*/false);
+	resume.store(true);
+	rig.stepThread.wait();
+	rig.world.client.betweenQueueAndInbox = nullptr;
+	rig.step();
+	REQUIRE(std::string(nameOf(rig.tryRegister(4u, false))) == "Refused");
+	rig.step();
+	CHECK(rig.tryRegister(4u, false) == Status::Pending);
+	rig.step();
+	REQUIRE(std::string(nameOf(rig.tryRegister(4u, false))) == "Ready");
+	rig.world.client.removeFromRoster(4u);
+	rig.step();
+	rig.session.collectLifecycleOutcomes_GameThread();
+	const size_t registeredAfterRemove = rig.session.registeredCount();
+	rig.session.teardownImmediateClient_GameThread();
+	const Events events = rig.world.recorder.take();
+	CHECK(registeredAfterRemove == 0u);
+	CHECK(countOf(events, "hostOnly 4 release") == 1u);
+	CHECK(countOf(events, "notifyRegistered 4") == countOf(events, "notifyUnregistered 4"));
+	CHECK_FALSE(rig.world.client.anyRegistered());
 }
 
 TEST_CASE("SessionLifecycle.AnUnregisterAtTeardownWithTheStepsStopped", "[Session][SessionLifecycle]")

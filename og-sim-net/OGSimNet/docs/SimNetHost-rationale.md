@@ -118,6 +118,27 @@ header.
   client host is well formed without it; a host whose `onClockSample` takes a second argument, and one with a private one, are
   not well formed.
 
+## §4c The optional local-player refusal hook, `onLocalPlayerRefused` (og-brawler-bevy task 50)
+
+| service | meaning |
+|---|---|
+| `onLocalPlayerRefused(LocalPlayerOp, uint8_t localIndex, LocalPlayerRefusal)` | optional, client host only: the server refused this client's request to seat (Join) or free (Leave) that local index, for that reason (`SimNetLocalPlayers-rationale.md` §3). Called by the client session on the drain's thread, once per well-formed `LocalPlayerRefusal` message, in drain order (`SimNetClient-rationale.md` §20) |
+
+- **Why it exists.** A refusal is the only answer a request can get besides the roster Add or Remove it asked for. A client
+  that never heard it would wait for that Add forever. og-sim-net's link stores it for the engine's frame thread
+  (`SimNetLink-rationale.md` §11).
+- **Shape and checks.** The pattern of §4b: `SimNetLocalPlayerRefusedHook<H>` is the call shape, called under `if constexpr`;
+  `SimNetHostHasNoLocalPlayerRefusedMember<H>` is the name probe (its own `LocalPlayerRefusedNames` struct);
+  `SimNetLocalPlayerRefusedHookWellFormed<H>` is "has the hook, or has no member of that name", and the client session
+  `static_assert`s it. The header names the two enums by opaque declarations (`enum class LocalPlayerOp : uint8_t;`), so it stays
+  free of `SimNetLocalPlayers.h`'s includes; an opaque enum with its underlying type is a complete type, and a declaration with
+  another underlying type would not compile against the definition.
+- **Without the hook** a host compiles unchanged: the session counts each refusal it drains as
+  `SimNetClientStats::localPlayerRefusalsDropped`, never as a `badDecode`. The server session has no such message.
+- **Self-check:** a client host with the hook is still a client host, has the hook, and the probe sees it; the plain reference
+  client and server hosts are well formed without it; a host whose `onLocalPlayerRefused` takes two arguments, one whose hook
+  returns `bool`, and one with a private hook are not well formed.
+
 ## §5 Tests
 
 The reference shapes are the header's self-check. `SimNetServerTest.cpp` instantiates the server session with a fake host
@@ -125,4 +146,5 @@ that records every stamp and line, and with a host that records `noteDelivered`;
 client session. `SimNetLifecycleUnregisteringHookTest.cpp` gives both sessions a host with `onLifecycleUnregistering` that records whether the
 character is still in storage at the call (§4a). The route test (`[SimNetClockRoute]`) drives a real `SimNetClockClient` ping and pong
 into a client session with and without `onClockSample`, and the hold test (`[SimNetClockHold]`) the hold while the listener is
-unbound (§4b; `SimNetClient-rationale.md` §15, §19).
+unbound (§4b; `SimNetClient-rationale.md` §15, §19). `SimNetClientTest.cpp` drives a refusal into a client session with and
+without `onLocalPlayerRefused` (§4c; `SimNetClient-rationale.md` §20).

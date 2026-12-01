@@ -97,6 +97,8 @@ it yet, and later tasks keep it. It is not a wire version. The bytes on the wire
   ConditionalAddModuleDirectory, depends on `OGNet` and `OGSimulationNet`, and adds og-net's `tests/` directory as a private
   include path, for `VirtualNetwork.h`.
 - `SimNetVersionTest.cpp` pins the wire-token fragment of §7 (tag `[NetTransport][SimNetVersion]`).
+- `SimNetLocalPlayersTest.cpp` tests the local-player codec (tag `[NetTransport][SimNetLocalPlayers]`;
+  `SimNetLocalPlayers-rationale.md` §8).
 - `SimNetLinkTest.cpp` drives `SimNetLink` over a `VirtualNetwork` (tag `[NetTransport][SimNetLink]`;
   `SimNetLink-rationale.md` §10).
 - `SimNetServerHostTest.cpp` drives a `SimNetServer` over `SimNetServerHostCore` on a `VirtualNetwork` (tag
@@ -120,15 +122,18 @@ it yet, and later tasks keep it. It is not a wire version. The bytes on the wire
 ## §7 `kWireTokenFragment`: og-sim-net's part of the wire token
 
 A game presents one wire token at login, the versions of every layout its peers must read alike, and refuses a peer whose
-token differs (og-simulation's `SimWireToken-rationale.md` §1). og-sim-net owns two of those versions, so it exports them as
-one fragment, `ogsimnet::kWireTokenFragment` in `SimNetVersion.h`: `ro<roster>.ck<clock>`, written with og-simulation's
-`simWireToken::tokenOf` (og-session-runtime task 21).
+token differs (og-simulation's `SimWireToken-rationale.md` §1). og-sim-net owns three of those versions, so it exports them as
+one fragment, `ogsimnet::kWireTokenFragment` in `SimNetVersion.h`: `ro<roster>.ck<clock>.pl<local player>`, written with og-simulation's
+`simWireToken::tokenOf` (og-session-runtime task 21; `pl` since og-brawler-bevy task 49).
 
 - **`ro`** is `kRosterWireVersion` (`SimNetRoster.h`), the first byte of every roster body (`SimNetRoster-rationale.md` §2).
 - **`ck`** is `kClockWireVersion` (`SimNetClock.h`), the layout of the SimClock ping and pong, which carry no version byte
   of their own (`SimNetClock-rationale.md` §2).
+- **`pl`** is `kLocalPlayerWireVersion` (`SimNetLocalPlayers.h`), the first byte of every local-player request and
+  refusal body (`SimNetLocalPlayers-rationale.md` §2, §6).
 
-Today they are 1 and 2, so the fragment is `ro1.ck2`; `SimNetVersionTest.cpp` pins that string in a `static_assert`. A game
-joins it after og-simulation's `simWireToken::kSimFragment` and includes this header for it instead of the two headers that
-own the versions, so a bump of either changes this fragment and the game's pin of its whole token, and no game code.
+Today they are 1, 2 and 1, so the fragment is `ro1.ck2.pl1`; `SimNetVersionTest.cpp` pins that string in a `static_assert`,
+and in another the whole token it makes after og-simulation's fragment, `c15.r3.b3.e2.ro1.ck2.pl1` (24 characters). A game
+joins it after og-simulation's `simWireToken::kSimFragment` and includes this header for it instead of the three headers that
+own the versions, so a bump of any of them changes this fragment and the game's pin of its whole token, and no game code.
 `kSimNetApiVersion` (§5) is not part of the token.

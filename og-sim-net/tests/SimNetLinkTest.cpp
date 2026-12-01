@@ -9,6 +9,7 @@
 #include "OGSimNet/SimNetClock.h"
 #include "OGSimNet/SimNetHost.h"
 #include "OGSimNet/SimNetLink.h"
+#include "OGSimNet/SimNetLocalPlayers.h"
 #include "OGSimNet/SimNetRoster.h"
 #include "OGSimNet/SimNetServer.h"
 #include "OGSimNet/SimNetTransport.h"
@@ -401,6 +402,42 @@ std::vector<std::byte> rosterAddAt(std::uint16_t revision, std::uint8_t simId, s
 	const std::size_t size = simEnvelope::writeRoster(out, message.view());
 	return std::vector<std::byte>(out.begin(), out.begin() + static_cast<std::ptrdiff_t>(size));
 }
+
+std::vector<ogsimnet::LocalPlayerRefused> takeRefusals(Link& link)
+{
+	std::vector<ogsimnet::LocalPlayerRefused> out;
+	link.takeLocalPlayerRefusals([&out](const ogsimnet::LocalPlayerRefused& refused) { out.push_back(refused); });
+	return out;
+}
+
+std::vector<ogsimnet::LocalPlayerEvent> takeServerEvents(Server& server)
+{
+	std::vector<ogsimnet::LocalPlayerEvent> out;
+	server.takeLocalPlayerEvents([&out](const ogsimnet::LocalPlayerEvent& event) { out.push_back(event); });
+	return out;
+}
+
+inline std::uint64_t g_countingLocks = 0u;
+inline bool g_countingLockHeld = false;
+
+struct CountingLock
+{
+	void lock()
+	{
+		++g_countingLocks;
+		g_countingLockHeld = true;
+	}
+	void unlock() { g_countingLockHeld = false; }
+};
+
+struct ListedEntry
+{
+	std::uint8_t simId = 0u;
+	std::uint8_t localIndex = 0u;
+	bool lockHeld = false;
+
+	friend bool operator==(const ListedEntry&, const ListedEntry&) = default;
+};
 } // namespace simNetLinkTest
 
 using namespace simNetLinkTest;
@@ -542,6 +579,115 @@ TEST_CASE("SimNetLink.TheDisconnectRequestDisconnects", "[NetTransport][SimNetLi
 	CHECK(rig.services.host.size() > 0u);
 	REQUIRE(rig.stepUntil([&] { return rig.server->attachedConnections().empty(); }));
 	CHECK(rig.link->client()->serverConnection() == kInvalidSimConnection);
+}
+
+TEST_CASE("SimNetLink.ARequestToAServerWithoutLocalPlayerEventsComesBackNotSupportedOnceWithItsThreeFields", "[NetTransport][SimNetLink]")
+{
+	LinkRig rig;
+	CHECK_FALSE(rig.link->sendLocalPlayerRequest(ogsimnet::LocalPlayerOp::Join, 1u));
+	rig.connect();
+	CHECK_FALSE(rig.link->sendLocalPlayerRequest(ogsimnet::LocalPlayerOp::Join, 8u));
+	CHECK(rig.link->sendLocalPlayerRequest(ogsimnet::LocalPlayerOp::Join, 1u));
+
+	std::vector<ogsimnet::LocalPlayerRefused> refusals;
+	REQUIRE(rig.stepUntil([&] {
+		const std::vector<ogsimnet::LocalPlayerRefused> taken = takeRefusals(*rig.link);
+		refusals.insert(refusals.end(), taken.begin(), taken.end());
+		return !refusals.empty();
+	}));
+	for (int i = 0; i < 20; ++i)
+	{
+		rig.pass();
+		const std::vector<ogsimnet::LocalPlayerRefused> taken = takeRefusals(*rig.link);
+		refusals.insert(refusals.end(), taken.begin(), taken.end());
+	}
+
+	CHECK(refusals
+		== std::vector<ogsimnet::LocalPlayerRefused>{
+			ogsimnet::LocalPlayerRefused{ogsimnet::LocalPlayerOp::Join, 1u, ogsimnet::LocalPlayerRefusal::NotSupported}});
+	CHECK(rig.server->stats().localPlayerRequests == 1u);
+	CHECK(rig.server->stats().localPlayerRefusals == 1u);
+	CHECK(rig.server->stats().badDecode == 0u);
+	CHECK(rig.link->client()->stats().badDecode == 0u);
+	CHECK(rig.link->clientHost()->localPlayerRefusalsOverflowed() == 0u);
+}
+
+TEST_CASE("SimNetLink.ARefusalTheServersHostSendsReachesTheLinksQueueOnceWithItsThreeFields", "[NetTransport][SimNetLink]")
+{
+	LinkRig rig;
+	rig.server->enableLocalPlayerEvents();
+	rig.connect();
+	CHECK(rig.link->sendLocalPlayerRequest(ogsimnet::LocalPlayerOp::Leave, 2u));
+
+	std::vector<ogsimnet::LocalPlayerEvent> events;
+	REQUIRE(rig.stepUntil([&] {
+		const std::vector<ogsimnet::LocalPlayerEvent> taken = takeServerEvents(*rig.server);
+		events.insert(events.end(), taken.begin(), taken.end());
+		return events.size() >= 2u;
+	}));
+	CHECK(events
+		== std::vector<ogsimnet::LocalPlayerEvent>{ogsimnet::LocalPlayerEvent{ogsimnet::LocalPlayerEvent::Kind::Attached, rig.serverConn, ogsimnet::kRosterNotLocal},
+			ogsimnet::LocalPlayerEvent{ogsimnet::LocalPlayerEvent::Kind::LeaveRequested, rig.serverConn, 2u}});
+
+	rig.server->sendLocalPlayerRefusal(rig.serverConn, ogsimnet::LocalPlayerOp::Leave, 2u, ogsimnet::LocalPlayerRefusal::NotSeated);
+	std::vector<ogsimnet::LocalPlayerRefused> refusals;
+	REQUIRE(rig.stepUntil([&] {
+		const std::vector<ogsimnet::LocalPlayerRefused> taken = takeRefusals(*rig.link);
+		refusals.insert(refusals.end(), taken.begin(), taken.end());
+		return !refusals.empty();
+	}));
+	for (int i = 0; i < 20; ++i)
+	{
+		rig.pass();
+		const std::vector<ogsimnet::LocalPlayerRefused> taken = takeRefusals(*rig.link);
+		refusals.insert(refusals.end(), taken.begin(), taken.end());
+	}
+	CHECK(refusals
+		== std::vector<ogsimnet::LocalPlayerRefused>{
+			ogsimnet::LocalPlayerRefused{ogsimnet::LocalPlayerOp::Leave, 2u, ogsimnet::LocalPlayerRefusal::NotSeated}});
+	CHECK(rig.link->client()->stats().localPlayerRefusalsDropped == 0u);
+}
+
+TEST_CASE("SimNetLink.TheRefusalQueueKeepsTheNewestSixteenAndCountsTheOlderOnesDropped", "[NetTransport][SimNetLink]")
+{
+	LinkRig rig;
+	auto& host = *rig.link->clientHost();
+	std::vector<ogsimnet::LocalPlayerRefused> sent;
+	for (std::uint8_t i = 0u; i < 20u; ++i)
+	{
+		const ogsimnet::LocalPlayerRefused refused{i % 2u == 0u ? ogsimnet::LocalPlayerOp::Join : ogsimnet::LocalPlayerOp::Leave,
+			static_cast<std::uint8_t>(i % 8u), i < 10u ? ogsimnet::LocalPlayerRefusal::SessionFull : ogsimnet::LocalPlayerRefusal::NotSeated};
+		host.onLocalPlayerRefused(refused.op, refused.localIndex, refused.reason);
+		sent.push_back(refused);
+	}
+
+	CHECK(host.localPlayerRefusalsOverflowed() == 4u);
+	CHECK(takeRefusals(*rig.link) == std::vector<ogsimnet::LocalPlayerRefused>(sent.begin() + 4, sent.end()));
+	CHECK(takeRefusals(*rig.link).empty());
+	host.onLocalPlayerRefused(ogsimnet::LocalPlayerOp::Join, 1u, ogsimnet::LocalPlayerRefusal::SpawnFailed);
+	CHECK(takeRefusals(*rig.link)
+		== std::vector<ogsimnet::LocalPlayerRefused>{
+			ogsimnet::LocalPlayerRefused{ogsimnet::LocalPlayerOp::Join, 1u, ogsimnet::LocalPlayerRefusal::SpawnFailed}});
+	CHECK(host.localPlayerRefusalsOverflowed() == 4u);
+}
+
+TEST_CASE("SimNetLink.ForEachEntryListsEveryRosterEntryWithItsLocalIndexInOneLockHold", "[NetTransport][SimNetLink]")
+{
+	ogsimnet::LockedSimNetBindings<CountingLock> bindings;
+	bindings.onRosterAdded(ogsimnet::RosterEntry{3u, 0u, 0u});
+	bindings.onRosterAdded(ogsimnet::RosterEntry{4u, 1u, ogsimnet::kRosterNotLocal});
+	bindings.onRosterAdded(ogsimnet::RosterEntry{9u, 2u, ogsimnet::kRosterNotLocal});
+
+	const std::uint64_t locksBefore = g_countingLocks;
+	std::vector<ListedEntry> listed;
+	bindings.forEachEntry([&listed](const ogsimnet::RosterEntry& entry) {
+		listed.push_back(ListedEntry{entry.simId, entry.localIndex, g_countingLockHeld});
+	});
+
+	CHECK(g_countingLocks - locksBefore == 1u);
+	CHECK(listed
+		== std::vector<ListedEntry>{ListedEntry{3u, 0u, false}, ListedEntry{4u, ogsimnet::kRosterNotLocal, false},
+			ListedEntry{9u, ogsimnet::kRosterNotLocal, false}});
 }
 
 TEST_CASE("SimNetLink.DrainForStepOnTheFrameThreadTripsTheCheck", "[.][SimNetLinkDeath]")

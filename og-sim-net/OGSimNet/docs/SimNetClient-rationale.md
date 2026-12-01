@@ -93,7 +93,7 @@ Each message is decoded with the game's shape, for the server-to-client directio
   envelope's length check is that decode's first step.
 - Any other refusal, and any kind a client never receives (an input set), counts `badDecode` and is dropped.
 - **Roster** → the mirror (§5); **RelayRing** → §6; **CorrectionState** → §7; **ClockPublish** → §8; **RelayFloor** and
-  **ConnectionTier** → §9.
+  **ConnectionTier** → §9; **LocalPlayerRefusal** → §20.
 
 **The delivery hook.** When the host has `noteDelivered(SimLane, double recvSeconds)`, the session calls it once for every
 `Message` record it drains, with the record's lane and receive time, before the refusal check and before it decodes the
@@ -546,3 +546,21 @@ client host; og-session-runtime task 20 moved it here, beside the floor and tier
   six before task 9); in its packaged gates, 1 to 4 of 6 clients per side on shape (a) (G-SR1c's candidate 4, G-SR2's
   reference 4 and candidate 1) and none on shapes (b) and (c) (0 of 4 and 0 of 3 per side). So a held sample is fed on
   some joins, not most.
+
+## §20 A local-player refusal (og-brawler-bevy task 50)
+
+The server answers a client's `LocalPlayerRequest` it will not grant with a `LocalPlayerRefusal` on the Control lane
+(`SimNetServer-rationale.md` §17; the body is `SimNetLocalPlayers-rationale.md` §2's).
+- **Decode.** `onMessage`'s switch hands the body to `localPlayerCodec::decodeRefusal`. A body the codec refuses (another
+  version, an op, an index or a reason it does not know) counts `badDecode` and is dropped; a refusal on another lane is the
+  envelope's `WrongLane` and counts `badDecode` too. Neither disconnects: unlike a roster refusal (§10), a malformed refusal
+  leaves the session's view of the server's characters intact.
+- **Deliver.** A well-formed refusal goes to the host's optional `onLocalPlayerRefused(op, localIndex, reason)`
+  (`SimNetHost-rationale.md` §4c) on the drain's thread, in drain order, whether or not the listener is bound: a refusal needs
+  no world session, and og-sim-net's link stores it for the frame thread (`SimNetLink-rationale.md` §11). A host without the
+  hook compiles unchanged and the session counts the refusal in `SimNetClientStats::localPlayerRefusalsDropped`. A refused
+  stream (G-04) ignores a refusal like any message.
+- **Not on the window line.** The client's `[SimNet.Window]` line is unchanged (§13).
+- **Tests** (`SimNetClientTest.cpp`): a host without the hook counts two refusals dropped and no `badDecode`; a host with it
+  hears one well-formed refusal once with its three fields, and a refusal with reason 7 and one on the SimState lane are two
+  `badDecode` and reach nothing.

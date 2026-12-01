@@ -27,14 +27,18 @@ The Std port owns an instance of the game and calls its instance hooks (og-sim-h
 og-brawler-bevy task 4c). `HsGame` has them all, each empty: `beforeWorldBuild`, `afterSessionConfigured`, `afterBodiesCreated`,
 `afterRegistered`, `onUnregistered` and `presentAuthoritySlice`, and a `spawnPositionOf` that returns `std::nullopt`. Its
 `kParkSnap` is +∞, the presenter's default, so the port's present controls stay exactly `PresentControls{}`. So the scenario
-behaves as it did before task 4c, and its assertions are unchanged. There is no shared base class with empty hooks: each game
+behaves as it did before task 4c, and its assertions are unchanged. Since og-brawler-bevy task 51b `HsGame` also has the seat
+hook, `seatEntity`, which hands out sim ids from a counter of its own (1, 2, 3, …) with a `prototypeOf(id)` prototype: the Std host
+no longer assigns ids. There is no shared base class with empty hooks: each game
 writes its own, so a real game cannot inherit an empty hook it meant to write.
 
 ## §2 The scenario
 
 The authority runs 2 s, client 1 joins, then client 2; 600 ticks of scripted input follow (`scriptedInput(id, tick)`); client 2
-leaves at tick 240 and a new client 2 joins at tick 300. The authority admits each connection with the Std host's
-`admitConnections` and logs a `[Test.Event]` line when one leaves; a client registers its own character from the roster (local,
+leaves at tick 240 and a new client 2 joins at tick 300. Since task 51b the authority seats each connection through
+og-sim-session's seat desk with one seat per connection (`oneSeatPerConnection()`: `maxPerConnection = 1`), so the primary of
+each connection is seated on attach and vacated on detach; before, the Std host's `admitConnections` did that and the server
+logged a `[Test.Event]` line on a leave, which no assertion read. A client registers its own character from the roster (local,
 with the scripted provider) and every other character the roster carries (remote). Each peer logs into its own `PeerLog`.
 
 ## §3 The network a scenario runs over
@@ -54,3 +58,71 @@ with the scripted provider) and every other character the roster carries (remote
 registered its own character, no refusal anywhere, the client's og-net I/O thread, the start-up tags of every peer, the backend
 line, the steady-state resim windows and requests, no local divergence after a join, the rejoining client's single hard resync
 and no first-RTT cause, and the share of scripted inputs the authority applied with their delay (the relay floor, 6 ticks).
+
+## §5 The local-player scenario (og-brawler-bevy task 51b)
+
+`runLocalPlayersScenario(net)`, run by `HeadlessSession.LocalPlayersJoinAndLeaveEngineFree` over the test network. The authority's
+desk has `maxPerConnection = 4` and `maxTotal = 8`. A director on the test thread posts commands; each client runs them on its own
+frame thread (`sendLocalPlayerRequest`) and lists its roster every frame with `forEachRosterEntry`, adopting new entries with
+`adoptRoster` (its local characters with `coopProvider`).
+
+| when | what | ids |
+|---|---|---|
+| start | clients 1 and 2 connect; each primary is seated on attach | 1, 2 |
+| tick 60 | client 2 joins indices 1, 2, 3 | 3, 4, 5 |
+| tick 120 | client 1 joins index 1 | 6 |
+| tick 240 | client 2 disconnects: four characters go | |
+| tick 360 | client 1 leaves index 1 | |
+| then | client 3 connects and joins 1, 2, 3; client 1 joins 1, 2; client 4 connects: 8 seats | 7–10, 11, 12, 13 |
+| full | client 1 joins index 3: `SessionFull`; client 5's handshake: `ServerFull` | |
+| full | client 1 sends Leave(2) and Join(2) in one frame | 14 |
+
+The assertions: every seat's character is registered on the authority; every client's roster additions carry its own seats'
+indices and `0xFF` for the others; every seated character's authority integrations match its client's `coopInput` at 80 % or more,
+at a delay of the relay floor to 4 ticks more; client 1 sees client 2's four characters removed after the disconnect; at 8 seats
+client 1's Join answers `SessionFull` and adds no grant and no local character, and client 5's log holds `reason=Rejected
+reject=ServerFull` with no backstop line on the server; the same-frame swap gives one roster removal and one addition, a new id,
+and no `[Roster.Refused]` line in the whole run. On a failure the INFO lines quote the server's seat refusals, its og-net
+connections and its roster refusals.
+
+**The input.** `coopInput(id, tick)` = 1 + (tick × (id mod 16 + 1) + id) mod 17. Its slope in the tick differs per id, so one id's
+sequence is not another's at any delay. `scriptedInput`'s id term is an offset only: any id's script equals another's at some
+delay, so with it only the delay told a crossed input apart (task 51b's control `inputs_crossed` showed it: a joiner given id + 1's
+script matched fully at delay 14). The survey (task 51b's notes): over 6 runs × 14 ids, matched ≥ 0.865 of the integrations
+(the first ~12 ticks precede the first input), every life ≥ 94 ticks, delay 6 in 81 of 84; the other three (7, 8, 8) were all
+the joiner right after the same-frame swap.
+
+**The same-frame swap at 8 seats** waits for the old character's slot (og-sim-session's `SessionRuntime-rationale.md` §11): the new
+character's bodies are requested before the runner has released the old one's, in most runs (2 of 3 in the survey). The scenario
+does not assert the wait; the churn case (§8) does.
+
+## §6 The other build identity (task 51b)
+
+`HeadlessSession.TheSeatDesksAdmitHookStillRefusesAnotherBuildIdentity`: an authority with the desk; a client whose build identity
+is `0x5B…` (the authority's is `0x5A…`) is refused `reason=Rejected reject=BuildMismatch`, and a client of the same identity is
+seated. With the hook set, og-net does not compare the identity itself (`StdSessionHost-guards.md` G-01).
+
+## §7 A Join then a disconnect in one drain (task 51b)
+
+`HeadlessSession.AJoinThenADisconnectInOneDrainLeavesNoCharacterForTheDeadConnection`: a seated client sends Join(1), runs one frame
+and closes. The server must have queued the Join, and afterwards hold no seat and no registered character. The desk sees the Join
+and the `Detached` in their stream order, so the character the Join created is removed by the detach.
+
+## §8 Churn at capacity (task 51b, R1)
+
+`HeadlessSession.ACharacterAddedAtCapacityBeforeTheRemovedOnesReleaseWaitsForItsSlot`: an authority alone registers 8 host
+characters (no owner, local indices 0–7), then runs ten cycles: remove the newest, add the next id, and pump at once. Every joiner
+registers and takes a slot; at least one logs `[SimHost.Slot] wait=Full`. A single cycle with a 10 ms pause before the pump waited
+in 2 of 5 runs; with the immediate pump, 50 of 50 cycles over five runs. This is the path a disconnect and a new connection at
+8 seats take on the host: a vacated and a granted seat in one poll.
+
+## §9 A waiter forgotten at a full table (task 51b, rework 1)
+
+`HeadlessSession.AWaiterForgottenAtAFullTableLogsAgainWhenItWaitsAfterARelease`: an authority alone registers 8 host characters.
+Id 9 asks for bodies through the core's per-call `tryRegisterNow` (Unreal's registration style: the caller asks again, the host's
+pending table does not), so nothing posts its request again. It logs one `wait=Full`. Five frames later the host has collected its
+`BodiesPending` answer (the core no longer holds it for the runner), so its removal sends no `Unregister`: it is forgotten. Then
+id 8 is removed (a release) and id 10 registered in its place, so the table is full again. Id 9 asks again: its second wait must log
+a second line. Round 1's per-key erase kept id 9's key and failed (`1 == 2`, five runs of five); the bounded set (og-sim-session's
+`SessionRuntime-rationale.md` §11) passes (five of five). The case does not tell the two clears apart: id 10's own request finds the
+table with room after id 8's release and clears the set by itself (a control reverting only the release's clear passed).

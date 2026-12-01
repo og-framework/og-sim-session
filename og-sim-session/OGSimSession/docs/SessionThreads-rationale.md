@@ -48,9 +48,10 @@ client they are different threads.
 | the client's stopped drain at its teardown (og-session-runtime task 24) | `DrainStopped` |
 | the frame probe after the pump (og-session-runtime task 26) | `FrameProbe` |
 | the latency diagnostics' doors, one row per door (og-session-runtime task 37) | `LatencyWrap`, `LatencyCapture`, `LatencyClientReceived`, `LatencyClientWireSample`, `LatencyServerWireSample`, `LatencyHanded`, `LatencyServerReceived`, `LatencyCorrectionHanded`, `LatencyAfterStep`, `LatencyStepEnd`, `LatencyForget`, `LatencyPostTickFlush`, `LatencyWindow` |
+| the authority's local-player desk: its exchange with og-sim-net's server, its poll (og-brawler-bevy task 51) | `ExchangePlayerEvents`, `PollPlayerEvents` |
 
 `kPredictionThreads` and `kAuthorityThreads` give each operation its thread, or none. They follow the design's table, with
-three readings taken from the code, through task 16's table (§7.1), and two rows the design's table does not have:
+three readings taken from the code, through task 16's table (§7.1), and rows the design's table does not have:
 
 - **The stopped drain** (`DrainStopped`, after `LinkFrameService`): a client's teardown drains og-sim-net's inbox once on the
   frame thread after its steps stopped (§7.1, its row), and a message in that drain reaches the session clock's receipt doors
@@ -71,6 +72,13 @@ three readings taken from the code, through task 16's table (§7.1), and two row
   (`SessionRuntime::checkDiagnosticsOp`): nothing before `start`, `DrainStopped` during a client's stopped drain. A sixth
   `static_assert`, `latencyDoorsKeepTheirSide`, holds the step doors off the frame thread and the frame doors on it. Each row's
   door and caller are `SessionLatencyDiagnostics-rationale.md` §4.
+- **The local-player desk** (`ExchangePlayerEvents` and `PollPlayerEvents`, after `LatencyWindow`; og-brawler-bevy task 51): the
+  authority's `SessionAuthorityPlayers` (`SessionLocalPlayers-rationale.md` §10). Its exchange takes og-sim-net's ordered
+  local-player events and sends the queued refusals; it runs on the runner (`Step`), after the server's drain
+  (`SessionNetHooks::beforePump`), where the server lives. Its poll decides each event and calls the host; it runs on the frame
+  thread (`Frame`). A client has no desk, so neither row has a thread there. og-sim-net's `takeLocalPlayerEvents` and
+  `sendLocalPlayerRefusal` check no thread themselves (`SimNetServer-rationale.md` §17): the exchange's check of its row is what
+  keeps them on the runner. A seventh `static_assert` holds both rows on both tables.
 
 The three readings:
 
@@ -147,8 +155,8 @@ item 3.)
   every operation is asked on the frame thread, on a step (a worker inside a `StepScope`; on the authority, the runner that
   configured the context) and on a plain thread. Each passes on its row's thread and on no other: every row has a case on
   its thread and one on a forbidden thread (a row with no thread has every case forbidden: on the authority `SampleInput`,
-  `DrainStopped` and the four client-only latency rows, on a client the three authority-only latency rows; the cases count
-  them, og-session-runtime task 37).
+  `DrainStopped` and the four client-only latency rows, on a client the three authority-only latency rows and the desk's two
+  rows; the cases count them, og-session-runtime task 37 and og-brawler-bevy task 51).
 - `SessionThreads.WithoutTheRolesContextOnlyTheFrameRowsPass`: no context, or a client's context given to the authority.
 - `SessionThreads.CheckOpIsSilentOnTheRowsThreadAndTheSentinelHasNoRow`.
 - `SessionThreads.TheStoppedDrainIsAClientsFrameRowAndNoStepsOrAuthoritys` (og-session-runtime task 24): `DrainStopped` passes
@@ -166,6 +174,9 @@ item 3.)
   (A client's step on a worker is the other forbidden thread; the matrix case above covers it, because an `OG_CHECK` that fails off the test's
   thread ends the runner.) In `OGSimulationTests` the failed `OG_CHECK` is reported as
   a failed case with its message (seen at task 22). It calls the check on the test's own thread.
+- The desk's two rows are also checked through the desk itself: two hidden cases in `SessionLocalPlayersTest.cpp`
+  (`[.][SessionLocalPlayersDeath]`, `SessionLocalPlayers-rationale.md` §10.7) call its exchange on the frame thread and its
+  poll on the runner.
 
 ## §7 The Unreal session's thread table (task 16), moved here
 

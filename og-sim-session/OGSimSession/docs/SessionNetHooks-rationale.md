@@ -37,7 +37,7 @@ header unchanged; step (b) made them this engine-free class. What changed in (b)
 
 | | what | the runtime (`SessionRuntime::NetPort`; the Unreal session's until og-session-runtime task 31) |
 |---|---|---|
-| `SessionNetHooksPort` | `Lanes` (a `SessionNetLanes`: `client()`, a const `clientSessionBound()`, `drainClient_Step()`), `Server`, `Idle`, `Simulatable`; `lanes()` (const), `server()`, `idle()` (each a pointer, null when absent), `runRunnerRequests()`, `applyUnregisterRequests(client)`, `publishPresentation()`, `nowSeconds()` (const), `logRouted(line)`, `wants(route, level)` (const; task 36) | the session's `m_simNetLanes`, `m_simNetServer`, `m_simNetIdle`; `runRunnerRequests_Owner`, `applyUnregisterRequests_Step`, `publishAuthorityPresentation_Runner`; `FPlatformTime::Seconds()`; `RouteOGLevelLine` |
+| `SessionNetHooksPort` | `Lanes` (a `SessionNetLanes`: `client()`, a const `clientSessionBound()`, `drainClient_Step()`), `Server`, `Idle`, `Simulatable`; `lanes()` (const), `server()`, `idle()` (each a pointer, null when absent), `runRunnerRequests()`, `exchangePlayerEvents(server)` (og-brawler-bevy task 51), `applyUnregisterRequests(client)`, `publishPresentation()`, `nowSeconds()` (const), `logRouted(line)`, `wants(route, level)` (const; task 36) | the session's `m_simNetLanes`, `m_simNetServer`, `m_simNetIdle`; `runRunnerRequests_Owner`, the local-player desk's `exchange` (nothing without a desk), `applyUnregisterRequests_Step`, `publishAuthorityPresentation_Runner`; `FPlatformTime::Seconds()`; `RouteOGLevelLine` |
 | `ManagerT` | `runsPrediction()`, `currentIntegratedTick()`, `getTimeConfig()`, `onPostSimulationGameThread()`, `getServerClock()` | the `SimulationManager` |
 | `NetSyncT`, `StorageT` | the capture's sender; `forEachSimulatable<Simulatable>(fn)` | the session's `m_netSync`, `m_storage` |
 | `DiagnosticsT` | a `SessionCorrectionStamps` (`stampCorrectionHanded_Internal(lane, tick, seconds)`) | `UELatencyBudgetDiagnostics<TraitsT>` |
@@ -59,13 +59,20 @@ The lifecycle halves are the runtime's lifecycle component's: the client's unreg
 bridge swap-and-run that `beforePump_Owner` held), which the port's `runRunnerRequests` calls before the server's drain
 (`SessionLifecycle-rationale.md` §10.2).
 
+The local-player half is the runtime's desk (`SessionAuthorityPlayers`, `SessionLocalPlayers-rationale.md` §10), since
+og-brawler-bevy task 51. `beforePump` hands the port's `exchangePlayerEvents` the server it just drained, so the desk takes that
+drain's local-player events and sends the refusals queued since the last wake, on the runner. The runtime's port calls the desk
+when the session start carried a local-player config, and does nothing otherwise; an engine adapter's session is unchanged
+unless it asks for the desk. Three negatives hold the member: `PortWithoutPlayerExchange`, `PortPlayerExchangeWithoutServer`
+and `PortPlayerExchangeReturnsCount`.
+
 ## §3 The doors
 
 | door | `SessionOp` | what |
 |---|---|---|
 | `receiveForStep()` | `DrainInbox` | a bound client only (§4): the unregister requests, then the lanes' drain (in Unreal `UESimNetLanes::drainClient_Step`: og-sim-net's `SimNetClient::drain`, then the lanes' disconnect request, then the client's `flushFrame`) |
 | `afterCapture()` | `Send` | a bound client only: `afterCaptureTick_Step(netSync, integratedTick, timeConfig)`, the bundle's send at capture |
-| `beforePump()` | `DrainInbox` | the runner requests, then the server's drain if there is a server |
+| `beforePump()` | `DrainInbox` | the runner requests, then, if there is a server, its drain and the port's `exchangePlayerEvents(server)` (§2) |
 | `idleUntil(deadline)` | `ServiceNet` | the idle service's `idleUntil`, or `IdleWake::Unavailable` without one |
 | `releaseForTick(first, steps, time)` | `Step` | with a server: `[ReleaseBatch]`, then `releaseForStep(first, steps, time)` |
 | `afterBatch(tick)` | `Send` | with a server: the first-batch check (§5), the manager's `onPostSimulationGameThread`, `publishClock(serverTick)`, `afterInlineBatch(tick)`, the corrections-handed stamps, the presentation publish |
@@ -91,4 +98,5 @@ did since og-input-latency P2-19 F2 (`SessionThreads-rationale.md` §5 records w
 
 `tests/SessionTickGameOrderTest.cpp` runs the real class under `SessionTickGame` with a recording port, manager, storage, lanes,
 client, server and idle (`SessionTickGame-rationale.md` §6); its authority case covers a correction tick that is stamped, one that
-is 0 and a simulatable without a channel, and a hidden death case trips §5's check.
+is 0 and a simulatable without a channel, and a hidden death case trips §5's check. Its authority wake records the port's
+`exchangePlayerEvents` right after `server.drain` (og-brawler-bevy task 51), and its case without a server records neither.

@@ -1,9 +1,11 @@
 #pragma once
 // SPDX-License-Identifier: MPL-2.0
-// docs/StdSessionHost-rationale.md
+// docs/StdSessionHost-rationale.md · docs/StdSessionHost-guards.md
 
+#include <atomic>
 #include <concepts>
 #include <cstdint>
+#include <cstdio>
 #include <functional>
 #include <map>
 #include <memory>
@@ -18,6 +20,7 @@
 #include "glm/gtc/quaternion.hpp"
 #include "glm/vec3.hpp"
 #include "OGNet/Backend/BsdDatagramBackend.h"
+#include "OGNet/Endpoint/EndpointConfig.h"
 #include "OGNet/NetConcepts.h"
 #include "OGSimHost/HostPort.h"
 #include "OGSimHost/SessionHostCore.h"
@@ -30,6 +33,7 @@
 #include "OGSimulation/SimulationTimeContext.h"
 #include "OGSimulation/StaticGeometry.h"
 #include "OGSimSession/SessionEngine.h"
+#include "OGSimSession/SessionLocalPlayers.h"
 #include "OGSimSession/SessionTypes.h"
 #include "OGTickDriver/TickDriverConcepts.h"
 #include "OGTickDriver/TickDriverPresenter.h"
@@ -165,10 +169,14 @@ private:
 	std::map<uint32_t, std::shared_ptr<Slot>> m_slots;
 };
 
+using StdPoseLookup = std::function<std::optional<glm::vec3>(uint32_t simId)>;
+
 template <typename GameT, typename SimulatableT, typename StaticDataT, typename SliceT>
 concept StdGameInstanceHooks = requires(GameT& game, const GameT& constGame, SimulatableT& simulatable, StaticDataT& staticData,
-	const SliceT& slice, uint32_t simId, bool isAuthority, bool compositionExists)
+	const SliceT& slice, uint32_t simId, bool isAuthority, bool compositionExists, uint32_t connection, uint8_t localIndex,
+	const StdPoseLookup& poseOf)
 {
+	{ game.seatEntity(connection, localIndex, poseOf) } -> std::same_as<std::optional<std::pair<uint32_t, SimulatableT>>>;
 	{ game.beforeWorldBuild(isAuthority, compositionExists, staticData) } -> std::same_as<void>;
 	{ game.afterSessionConfigured(isAuthority) }                          -> std::same_as<void>;
 	{ game.afterBodiesCreated(simulatable, simId, isAuthority) }          -> std::same_as<void>;
@@ -203,6 +211,7 @@ struct ConformingGame
 	void onUnregistered(uint32_t) {}
 	void presentAuthoritySlice(uint32_t, const Slice&) {}
 	std::optional<glm::vec3> spawnPositionOf(uint32_t) const { return std::nullopt; }
+	std::optional<std::pair<uint32_t, Simulatable>> seatEntity(uint32_t, uint8_t, const StdPoseLookup&) { return std::nullopt; }
 };
 
 struct NoBeforeWorldBuild
@@ -214,6 +223,7 @@ struct NoBeforeWorldBuild
 	void onUnregistered(uint32_t) {}
 	void presentAuthoritySlice(uint32_t, const Slice&) {}
 	std::optional<glm::vec3> spawnPositionOf(uint32_t) const { return std::nullopt; }
+	std::optional<std::pair<uint32_t, Simulatable>> seatEntity(uint32_t, uint8_t, const StdPoseLookup&) { return std::nullopt; }
 };
 
 struct NoAfterSessionConfigured
@@ -225,6 +235,7 @@ struct NoAfterSessionConfigured
 	void onUnregistered(uint32_t) {}
 	void presentAuthoritySlice(uint32_t, const Slice&) {}
 	std::optional<glm::vec3> spawnPositionOf(uint32_t) const { return std::nullopt; }
+	std::optional<std::pair<uint32_t, Simulatable>> seatEntity(uint32_t, uint8_t, const StdPoseLookup&) { return std::nullopt; }
 };
 
 struct NoAfterBodiesCreated
@@ -236,6 +247,7 @@ struct NoAfterBodiesCreated
 	void onUnregistered(uint32_t) {}
 	void presentAuthoritySlice(uint32_t, const Slice&) {}
 	std::optional<glm::vec3> spawnPositionOf(uint32_t) const { return std::nullopt; }
+	std::optional<std::pair<uint32_t, Simulatable>> seatEntity(uint32_t, uint8_t, const StdPoseLookup&) { return std::nullopt; }
 };
 
 struct NoAfterRegistered
@@ -247,6 +259,7 @@ struct NoAfterRegistered
 	void onUnregistered(uint32_t) {}
 	void presentAuthoritySlice(uint32_t, const Slice&) {}
 	std::optional<glm::vec3> spawnPositionOf(uint32_t) const { return std::nullopt; }
+	std::optional<std::pair<uint32_t, Simulatable>> seatEntity(uint32_t, uint8_t, const StdPoseLookup&) { return std::nullopt; }
 };
 
 struct NoOnUnregistered
@@ -258,6 +271,7 @@ struct NoOnUnregistered
 	void afterRegistered(uint32_t, bool) {}
 	void presentAuthoritySlice(uint32_t, const Slice&) {}
 	std::optional<glm::vec3> spawnPositionOf(uint32_t) const { return std::nullopt; }
+	std::optional<std::pair<uint32_t, Simulatable>> seatEntity(uint32_t, uint8_t, const StdPoseLookup&) { return std::nullopt; }
 };
 
 struct NoPresentAuthoritySlice
@@ -269,6 +283,7 @@ struct NoPresentAuthoritySlice
 	void afterRegistered(uint32_t, bool) {}
 	void onUnregistered(uint32_t) {}
 	std::optional<glm::vec3> spawnPositionOf(uint32_t) const { return std::nullopt; }
+	std::optional<std::pair<uint32_t, Simulatable>> seatEntity(uint32_t, uint8_t, const StdPoseLookup&) { return std::nullopt; }
 };
 
 struct NoSpawnPositionOf
@@ -280,6 +295,7 @@ struct NoSpawnPositionOf
 	void afterRegistered(uint32_t, bool) {}
 	void onUnregistered(uint32_t) {}
 	void presentAuthoritySlice(uint32_t, const Slice&) {}
+	std::optional<std::pair<uint32_t, Simulatable>> seatEntity(uint32_t, uint8_t, const StdPoseLookup&) { return std::nullopt; }
 };
 
 struct NoParkSnap
@@ -291,6 +307,24 @@ struct NoParkSnap
 	void onUnregistered(uint32_t) {}
 	void presentAuthoritySlice(uint32_t, const Slice&) {}
 	std::optional<glm::vec3> spawnPositionOf(uint32_t) const { return std::nullopt; }
+	std::optional<std::pair<uint32_t, Simulatable>> seatEntity(uint32_t, uint8_t, const StdPoseLookup&) { return std::nullopt; }
+};
+
+struct NoSeatEntity
+{
+	static constexpr float kParkSnap = 500.f;
+	void beforeWorldBuild(bool, bool, StaticData&) {}
+	void afterSessionConfigured(bool) {}
+	void afterBodiesCreated(Simulatable&, uint32_t, bool) {}
+	void afterRegistered(uint32_t, bool) {}
+	void onUnregistered(uint32_t) {}
+	void presentAuthoritySlice(uint32_t, const Slice&) {}
+	std::optional<glm::vec3> spawnPositionOf(uint32_t) const { return std::nullopt; }
+};
+
+struct SeatEntityWithTheSimIdOnly : ConformingGame
+{
+	std::optional<uint32_t> seatEntity(uint32_t, uint8_t, const StdPoseLookup&) { return std::nullopt; }
 };
 
 struct OnUnregisteredWithTheRunnersAnswer : ConformingGame
@@ -330,6 +364,12 @@ static_assert(!StdGameInstanceHooks<NoSpawnPositionOf, Simulatable, StaticData, 
 static_assert(!StdGameInstanceHooks<NoParkSnap, Simulatable, StaticData, Slice>,
 	"StdGameInstanceHooks self-check: a float kParkSnap is required; the port's presentControls carries it, as Unreal's present "
 	"carries TraitsT::EngineBinding::kParkSnap");
+static_assert(!StdGameInstanceHooks<NoSeatEntity, Simulatable, StaticData, Slice>,
+	"StdGameInstanceHooks self-check: seatEntity(connection, localIndex, poseOf) is required; the host's seatGranted asks the "
+	"game for the sim id and the prototype of each seat the desk grants (og-brawler-bevy task 51b), so the host assigns no id");
+static_assert(!StdGameInstanceHooks<SeatEntityWithTheSimIdOnly, Simulatable, StaticData, Slice>,
+	"StdGameInstanceHooks self-check: seatEntity returns the sim id AND the prototype (std::optional<std::pair<uint32_t, "
+	"Simulatable>>), empty when the game cannot seat one (the desk then answers SpawnFailed); the host has no prototype of its own");
 static_assert(!StdGameInstanceHooks<OnUnregisteredWithTheRunnersAnswer, Simulatable, StaticData, Slice>,
 	"StdGameInstanceHooks self-check: the game's onUnregistered takes the sim id only, as Unreal's game hook does; the port's "
 	"onUnregistered(simId, runnerKnewIt) keeps the runner's answer to itself");
@@ -337,6 +377,43 @@ static_assert(!StdGameInstanceHooks<BeforeWorldBuildWithTheStaticDataFirst, Simu
 	"StdGameInstanceHooks self-check: beforeWorldBuild takes Unreal's order (isAuthority, compositionExists, staticData), the "
 	"engine parameters dropped; the std-game design's revision 0 put the static data first");
 } // namespace stdGameSelfCheck
+
+class StdAdmission
+{
+public:
+	ognet::EndpointConfig installedIn(ognet::EndpointConfig config)
+	{
+		OG_CHECK(config.admit.fn == nullptr,
+			"ogsimhoststd::StdAdmission: the Std host installs og-net's admit hook itself; with a hook set og-net skips its own "
+			"build identity compare, so a second hook would have to repeat it");
+		m_identity = config.buildIdentity;
+		if (config.role == ognet::Role::Server)
+			config.admit = ognet::handshake::AdmitFn{ &StdAdmission::admit, this };
+		return config;
+	}
+
+	void attachDesk(const ogsession::SessionAuthorityPlayers* desk) { m_desk.store(desk, std::memory_order_release); }
+
+	ognet::handshake::AdmitDecision decide(const ognet::crypto::Bytes32& helloIdentity) const
+	{
+		// ⛔G-01  docs/StdSessionHost-guards.md
+		if (helloIdentity != m_identity)
+			return ognet::handshake::AdmitDecision{ false, ognet::handshake::RejectReason::BuildMismatch };
+		const ogsession::SessionAuthorityPlayers* const desk = m_desk.load(std::memory_order_acquire);
+		if (desk != nullptr && desk->seatsFree() == 0u)
+			return ognet::handshake::AdmitDecision{ false, ognet::handshake::RejectReason::ServerFull };
+		return ognet::handshake::AdmitDecision{};
+	}
+
+private:
+	static ognet::handshake::AdmitDecision admit(void* ctx, const ognet::crypto::Bytes32& helloIdentity, const ognet::Address&)
+	{
+		return static_cast<const StdAdmission*>(ctx)->decide(helloIdentity);
+	}
+
+	ognet::crypto::Bytes32                                  m_identity{};
+	std::atomic<const ogsession::SessionAuthorityPlayers*> m_desk{ nullptr };
+};
 
 template <typename GameTraitsT, typename RenderSinkT = PoseTable>
 class StdPort
@@ -360,21 +437,24 @@ public:
 	StdPort(BackendT& backend, const ognet::EndpointConfig& config, GameArgsT&&... gameArgs)
 		: m_game(std::forward<GameArgsT>(gameArgs)...)
 		, m_lanes(config.role == ognet::Role::Server)
-		, m_endpoint(m_netThreads, backend, config)
+		, m_endpoint(m_netThreads, backend, m_admission.installedIn(config))
 	{
 		static_assert(__builtin_offsetof(StdPort, m_game) < __builtin_offsetof(StdPort, m_lanes)
-				&& __builtin_offsetof(StdPort, m_lanes) < __builtin_offsetof(StdPort, m_endpoint),
+				&& __builtin_offsetof(StdPort, m_lanes) < __builtin_offsetof(StdPort, m_endpoint)
+				&& __builtin_offsetof(StdPort, m_admission) < __builtin_offsetof(StdPort, m_endpoint),
 			"StdPort members destruct in REVERSE declaration order. og-net's endpoint calls the link's transport until it is "
 			"destroyed, so the endpoint goes before the lanes: keep m_lanes < m_endpoint. The game goes last, after both: the "
 			"core and the link's stop call its hooks until they are destroyed, so keep m_game < m_lanes (og-brawler-bevy task "
 			"4c). The runtime, which holds the link, is the core's and StdSessionHost keeps it after the port. Was "
 			"headlessSession::Peer's m_lanes < m_endpoint < m_runtime (SimNetLink's 'an engine destroys the link only after "
-			"og-net's endpoint')");
+			"og-net's endpoint'). og-net's admit hook points at m_admission, so it is built before the endpoint and outlives it: "
+			"keep m_admission < m_endpoint (og-brawler-bevy task 51b)");
 		static_assert(StdGameInstanceHooks<Game, typename GameTraitsT::Simulatable, typename GameTraitsT::StaticData,
 				typename Game::AuthorityPresentationSlice>,
 			"StdPort calls GameTraitsT::Game's instance hooks where Unreal's session adapter calls its game's: the game needs "
 			"beforeWorldBuild, afterSessionConfigured, afterBodiesCreated, afterRegistered, onUnregistered, presentAuthoritySlice "
-			"and spawnPositionOf with Unreal's parameters in Unreal's order, and a float kParkSnap (og-brawler-bevy task 4c)");
+			"and spawnPositionOf with Unreal's parameters in Unreal's order, and a float kParkSnap (og-brawler-bevy task 4c); and "
+			"seatEntity, the seat's sim id and prototype (task 51b)");
 	}
 
 	StdPort(const StdPort&) = delete;
@@ -389,6 +469,7 @@ public:
 	Link*        link() { return &m_lanes; }
 	Link&        lanes() { return m_lanes; }
 	Endpoint&    endpoint() { return m_endpoint; }
+	StdAdmission& admission() { return m_admission; }
 	bool         isAuthority() const { return m_endpoint.config().role == ognet::Role::Server; }
 	std::thread::id netIoThread() const { return m_netThreads.started(); }
 	InputMailboxes<typename GameTraitsT::PlayerInput>& mailboxes() { return m_mailboxes; }
@@ -486,6 +567,7 @@ private:
 	Game                                              m_game;
 	PeerThreads                                       m_netThreads;
 	Link                                              m_lanes;
+	StdAdmission                                      m_admission;
 	Endpoint                                          m_endpoint;
 	Engine                                            m_engine;
 	Diagnostics                                       m_diagnostics;
@@ -528,7 +610,12 @@ public:
 			"StdSessionHost members destruct in REVERSE declaration order. The core holds the runtime, which holds the port's "
 			"link, and og-net's endpoint (the port's) calls that link until it is destroyed: the core goes first. Keep m_port < "
 			"m_core. Was headlessSession::Peer's m_lanes < m_endpoint < m_runtime");
+		static_assert(ogsession::SessionSeatHost<SeatHost>,
+			"StdSessionHost's seat host models og-sim-session's SessionSeatHost: the desk's poll calls its seatGranted, seatVacated "
+			"and refuseConnection on the authority's frame thread (og-brawler-bevy task 51b)");
 	}
+
+	~StdSessionHost() { m_port.admission().attachDesk(nullptr); }
 
 	StdSessionHost(const StdSessionHost&) = delete;
 	StdSessionHost& operator=(const StdSessionHost&) = delete;
@@ -547,31 +634,43 @@ public:
 	uint32_t            refusals() const { return m_core.refusals(); }
 	void                addEntity(Entity entity) { m_core.addEntity(std::move(entity)); }
 	void                removeEntity(uint32_t simId) { m_core.removeEntity(simId, typename Core::Handle{}); }
-	bool                stopSession() { return m_core.stopSession(); }
 	const RenderSinkT&  renderSink() const { return m_port.renderSink(); }
+
+	bool stopSession()
+	{
+		m_port.admission().attachDesk(nullptr);
+		return m_core.stopSession();
+	}
 
 	void postInput(uint32_t simId, const PlayerInput& input) { m_port.mailboxes().post(simId, input); }
 	InputProvider mailboxProvider(uint32_t simId) { return m_port.mailboxes().providerFor(simId, GameTraitsT::Game::neutralInput()); }
 
-	void open(std::optional<ognet::Address> server)
+	[[nodiscard]] bool open(std::optional<ognet::Address> server)
 	{
 		m_port.lanes().beforeStart(m_port.endpoint());
-		OG_CHECK(m_port.endpoint().start(), "ogsimhoststd::StdSessionHost::open: og-net's endpoint did not start");
+		if (!m_port.endpoint().start())
+		{
+			logLine("[Error][SimHost.Open] og-net's endpoint did not start; the host stays closed");
+			return false;
+		}
 		if (server.has_value())
 			m_port.endpoint().startOwnThread();
 		m_port.lanes().markStarted();
 		if (server.has_value())
 			m_port.endpoint().connect(*server);
+		return true;
 	}
 
 	template <ogsession::ConfigSource ConfigT>
-	void startSession(const ConfigT& config, StaticWorldDescription staticWorld)
+	void startSession(const ConfigT& config, StaticWorldDescription staticWorld,
+		std::optional<ogsession::LocalPlayerAdmissionConfig> localPlayers = std::nullopt)
 	{
 		ogsimhost::HostStart start;
 		start.requestedMaxCatchUpSteps = 60;
 		start.authorityIdleSlackSeconds = isAuthority() ? 0.0005 : 0.0;
 		start.highResolutionWait = isAuthority() && m_port.endpoint().hasHighResolutionWait();
 		start.netIoThread = isAuthority() ? std::thread::id{} : netIoThread();
+		start.localPlayers = isAuthority() ? localPlayers : std::nullopt;
 		OG_CHECK(isAuthority() || start.netIoThread != std::thread::id{},
 			"ogsimhoststd::StdSessionHost::startSession: a client's og-net I/O thread runs before its session starts, so the "
 			"session's thread table holds its id (review_SR5_31 lead item 2; was headlessSession::Peer::startSession's check)");
@@ -580,13 +679,19 @@ public:
 		world.identity = m_port.endpoint().config().buildIdentity;
 		m_port.game().beforeWorldBuild(isAuthority(), m_core.runtime().configured(), m_core.runtime().editStaticData());
 		m_core.start(start, config, std::move(world));
+		m_port.admission().attachDesk(m_core.runtime().authorityPlayers());
 	}
 
 	void frame(double frameDeltaSeconds)
 	{
 		m_port.engine().advanceFrame();
 		m_port.lanes().afterDispatch();
-		m_core.pumpRegistrations();
+		if (ogsession::SessionAuthorityPlayers* const desk = m_core.runtime().authorityPlayers())
+		{
+			SeatHost seats{ this };
+			desk->poll(seats);
+		}
+		m_core.pumpRegistrations([this](const Entity& entity) { onRegistrationRefused(entity); });
 		if (auto* const driver = m_port.driver())
 		{
 			driver->startFrame(frameDeltaSeconds);
@@ -601,34 +706,136 @@ public:
 		m_port.endpoint().stop();
 	}
 
-	template <typename PrototypeF, typename ChangeF>
-	void admitConnections(PrototypeF&& prototypeOf, ChangeF&& onChange)
+	template <typename ChangeF>
+	void admitConnections(ChangeF&& onChange)
 	{
 		OG_CHECK(isAuthority(), "ogsimhoststd::StdSessionHost::admitConnections: the authority admits connections; a client's "
 			"characters come from the roster");
+		OG_CHECK(m_core.runtime().authorityPlayers() == nullptr,
+			"ogsimhoststd::StdSessionHost::admitConnections: this session seats its players through og-sim-session's desk, which "
+			"frame() polls; reading og-net's connection events as well would seat each connection twice and miss the order of a "
+			"join and a disconnect in one drain");
 		for (const ognet::ConnectionEvent& event : m_port.endpoint().takeConnectionEvents())
 		{
 			if (event.kind == ognet::ConnectionEventKind::Connected)
 			{
-				const uint32_t simId = m_nextSimId++;
-				m_simIdOfConnection[event.id] = simId;
-				addEntity(Entity{ simId, event.id, false, prototypeOf(simId), {} });
-				onChange(ConnectionChange{ ConnectionChange::Kind::Joined, simId, event.id });
+				SeatHost seats{ this };
+				if (seats.seatGranted(event.id, 0u))
+					onChange(ConnectionChange{ ConnectionChange::Kind::Joined, *seatSimId(event.id, 0u), event.id });
 			}
-			else if (event.kind == ognet::ConnectionEventKind::Disconnected && m_simIdOfConnection.count(event.id) != 0u)
+			else if (event.kind == ognet::ConnectionEventKind::Disconnected)
 			{
-				const uint32_t simId = m_simIdOfConnection[event.id];
-				onChange(ConnectionChange{ ConnectionChange::Kind::Left, simId, event.id });
-				removeEntity(simId);
+				if (const std::optional<uint32_t> simId = seatSimId(event.id, 0u))
+				{
+					onChange(ConnectionChange{ ConnectionChange::Kind::Left, *simId, event.id });
+					SeatHost{ this }.seatVacated(event.id, 0u);
+				}
 			}
 		}
 	}
 
+	std::optional<uint32_t> seatSimId(SimConnectionId connection, uint8_t localIndex) const
+	{
+		const auto seat = m_seats.find(SeatKey{ connection, localIndex });
+		return seat != m_seats.end() ? std::optional<uint32_t>(seat->second) : std::nullopt;
+	}
+
+	template <typename FunctionT>
+	void forEachSeat(FunctionT&& function) const
+	{
+		for (const auto& [seat, simId] : m_seats)
+			function(seat.first, seat.second, simId);
+	}
+
+	template <typename FunctionT>
+	void forEachRosterEntry(FunctionT&& function)
+	{
+		OG_CHECK(!isAuthority(), "ogsimhoststd::StdSessionHost::forEachRosterEntry: a client lists the roster its link holds; the "
+			"authority's characters are its seats");
+		m_port.lanes().bindings().forEachEntry(std::forward<FunctionT>(function));
+	}
+
+	template <typename PrototypeF, typename ProviderF>
+	void adoptRoster(PrototypeF&& prototypeOf, ProviderF&& localProvider)
+	{
+		forEachRosterEntry([&](const ogsimnet::RosterEntry& entry)
+		{
+			const uint32_t simId = entry.simId;
+			if (known(simId) || runtime().bindStep(simId, entry.isLocal()) != ogsimnet::BindStep::Ready)
+				return;
+			addEntity(Entity{ simId, kInvalidSimConnection, entry.isLocal(), prototypeOf(simId),
+				entry.isLocal() ? InputProvider(localProvider(simId)) : InputProvider{}, entry.isLocal() ? entry.localIndex : uint8_t{ 0u } });
+		});
+	}
+
 private:
-	Port                                    m_port;
-	Core                                    m_core{ m_port };
-	std::map<ognet::ConnectionId, uint32_t> m_simIdOfConnection;
-	uint32_t                                m_nextSimId = 1u;
+	using SeatKey = std::pair<SimConnectionId, uint8_t>;
+
+	struct SeatHost
+	{
+		StdSessionHost* host;
+
+		bool seatGranted(SimConnectionId connection, uint8_t localIndex)
+		{
+			const StdPoseLookup poseOf = [host = host](uint32_t simId) { return host->m_port.renderSink().readAnchor(simId); };
+			std::optional<std::pair<uint32_t, Simulatable>> seat = host->m_port.game().seatEntity(connection, localIndex, poseOf);
+			char line[160];
+			if (!seat.has_value())
+			{
+				std::snprintf(line, sizeof(line), "[Warning][SimHost.Seat] conn=%u index=%u: the game seats no character", connection,
+					static_cast<unsigned>(localIndex));
+				logLine(line);
+				return false;
+			}
+			host->m_seats[SeatKey{ connection, localIndex }] = seat->first;
+			std::snprintf(line, sizeof(line), "[SimHost.Seat] granted conn=%u index=%u id=%u", connection,
+				static_cast<unsigned>(localIndex), seat->first);
+			logLine(line);
+			host->addEntity(Entity{ seat->first, connection, false, std::move(seat->second), {}, localIndex });
+			return true;
+		}
+
+		void seatVacated(SimConnectionId connection, uint8_t localIndex)
+		{
+			const auto seat = host->m_seats.find(SeatKey{ connection, localIndex });
+			if (seat == host->m_seats.end())
+				return;
+			const uint32_t simId = seat->second;
+			host->m_seats.erase(seat);
+			char line[160];
+			std::snprintf(line, sizeof(line), "[SimHost.Seat] vacated conn=%u index=%u id=%u", connection,
+				static_cast<unsigned>(localIndex), simId);
+			logLine(line);
+			host->removeEntity(simId);
+		}
+
+		void refuseConnection(SimConnectionId connection)
+		{
+			char line[160];
+			std::snprintf(line, sizeof(line), "[Warning][SimHost.Seat] refused conn=%u: the session is full; disconnecting", connection);
+			logLine(line);
+			host->m_port.endpoint().disconnect(connection);
+		}
+	};
+
+	void onRegistrationRefused(const Entity& entity)
+	{
+		const auto seat = m_seats.find(SeatKey{ entity.owner, entity.localIndex });
+		if (seat == m_seats.end() || seat->second != entity.simId)
+			return;
+		m_seats.erase(seat);
+		char line[160];
+		std::snprintf(line, sizeof(line), "[Warning][SimHost.Seat] spawnFailed conn=%u index=%u id=%u: the registration was refused",
+			entity.owner, static_cast<unsigned>(entity.localIndex), entity.simId);
+		logLine(line);
+		m_port.onUnregistered(entity.simId, /*runnerKnewIt=*/false);
+		if (ogsession::SessionAuthorityPlayers* const desk = m_core.runtime().authorityPlayers())
+			desk->spawnFailed(entity.owner, entity.localIndex);
+	}
+
+	Port                             m_port;
+	Core                             m_core{ m_port };
+	std::map<SeatKey, uint32_t>      m_seats;
 };
 
 inline void logBackendLine(void*, ognet::LogLevel, const char* line)

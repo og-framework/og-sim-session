@@ -131,13 +131,14 @@ PoseRun runPoseSession()
 	{
 		const ogsimhoststd::PeerScope scope(serverLog.context);
 		PeerT peer(net.backendFor(kServerHostIndex, ognet::Role::Server), endpointConfig(ognet::Role::Server, net.serverBindPort()));
-		peer.open(std::nullopt);
+		if (!peer.open(std::nullopt))
+			return;
 		net.serverOpened(kServerHostIndex);
 		peer.startSession(shippedNetcodeConfig(), arena());
 		serverUp.store(true);
 		run.serverFramed = frameUntil(peer, [&]
 		{
-			peer.admitConnections(&prototypeOf, [](const ogsimhoststd::ConnectionChange&) {});
+			peer.admitConnections([](const ogsimhoststd::ConnectionChange&) {});
 			if (countServer.load() && !serverCounted.load())
 			{
 				run.server = countPoses(peer);
@@ -156,7 +157,8 @@ PoseRun runPoseSession()
 	{
 		const ogsimhoststd::PeerScope scope(log.context);
 		PeerT peer(net.backendFor(hostIndex, ognet::Role::Client), endpointConfig(ognet::Role::Client));
-		peer.open(net.serverAddress());
+		if (!peer.open(net.serverAddress()))
+			return;
 		std::optional<std::uint32_t> ownId;
 		const bool joined = frameUntil(peer, [&]
 		{
@@ -416,13 +418,14 @@ TEST_CASE("StdSessionHost.ALocalCharacterReadsTheLatestInputPostedForIt", "[Sess
 		const ogsimhoststd::PeerScope scope(serverLog.context);
 		Peer peer(net.backendFor(kServerHostIndex, ognet::Role::Server), endpointConfig(ognet::Role::Server, net.serverBindPort()));
 		peer.runtime().editStaticData().log = &authorityLog;
-		peer.open(std::nullopt);
+		if (!peer.open(std::nullopt))
+			return;
 		net.serverOpened(kServerHostIndex);
 		peer.startSession(shippedNetcodeConfig(), arena());
 		serverUp.store(true);
 		frameUntil(peer, [&]
 		{
-			peer.admitConnections(&prototypeOf, [](const ogsimhoststd::ConnectionChange&) {});
+			peer.admitConnections([](const ogsimhoststd::ConnectionChange&) {});
 			return stop.load();
 		});
 		peer.close();
@@ -434,7 +437,8 @@ TEST_CASE("StdSessionHost.ALocalCharacterReadsTheLatestInputPostedForIt", "[Sess
 	{
 		const ogsimhoststd::PeerScope scope(clientLog.context);
 		Peer peer(net.backendFor(10u, ognet::Role::Client), endpointConfig(ognet::Role::Client));
-		peer.open(net.serverAddress());
+		if (!peer.open(net.serverAddress()))
+			return;
 		const bool joined = frameUntil(peer, [&]
 		{
 			for (const ogsimnet::RosterEntry& entry : peer.lanes().client()->roster().entries())
@@ -501,13 +505,14 @@ TEST_CASE("StdSessionHost.AClientRemovesItsOwnCharacterAndReleasesItsHoldOnceUnr
 	{
 		const ogsimhoststd::PeerScope scope(serverLog.context);
 		Peer peer(net.backendFor(kServerHostIndex, ognet::Role::Server), endpointConfig(ognet::Role::Server, net.serverBindPort()));
-		peer.open(std::nullopt);
+		if (!peer.open(std::nullopt))
+			return;
 		net.serverOpened(kServerHostIndex);
 		peer.startSession(shippedNetcodeConfig(), arena());
 		serverUp.store(true);
 		frameUntil(peer, [&]
 		{
-			peer.admitConnections(&prototypeOf, [](const ogsimhoststd::ConnectionChange&) {});
+			peer.admitConnections([](const ogsimhoststd::ConnectionChange&) {});
 			return stop.load();
 		});
 		peer.close();
@@ -519,7 +524,8 @@ TEST_CASE("StdSessionHost.AClientRemovesItsOwnCharacterAndReleasesItsHoldOnceUnr
 	{
 		const ogsimhoststd::PeerScope scope(clientLog.context);
 		Peer peer(net.backendFor(10u, ognet::Role::Client), endpointConfig(ognet::Role::Client));
-		peer.open(net.serverAddress());
+		if (!peer.open(net.serverAddress()))
+			return;
 		const bool joined = frameUntil(peer, [&]
 		{
 			for (const ogsimnet::RosterEntry& entry : peer.lanes().client()->roster().entries())
@@ -575,13 +581,14 @@ TEST_CASE("StdSessionHost.ThePortCallsItsGamesHooksInUnrealsOrderOnEachPeersFram
 		const ogsimhoststd::PeerScope scope(serverLog.context);
 		RecordingPeer peer(net.backendFor(kServerHostIndex, ognet::Role::Server), endpointConfig(ognet::Role::Server,
 			net.serverBindPort()), &serverCalls);
-		peer.open(std::nullopt);
+		if (!peer.open(std::nullopt))
+			return;
 		net.serverOpened(kServerHostIndex);
 		serverCalls.inStartSession.store(true);
 		peer.startSession(shippedNetcodeConfig(), arena());
 		serverCalls.inStartSession.store(false);
 		serverUp.store(true);
-		const auto admit = [&] { peer.admitConnections(&prototypeOf, [](const ogsimhoststd::ConnectionChange&) {}); };
+		const auto admit = [&] { peer.admitConnections([](const ogsimhoststd::ConnectionChange&) {}); };
 		serverSawTheJoin = frameUntil(peer, [&] { admit(); return peer.known(1u); });
 		serverSawTheLeave = serverSawTheJoin && frameUntil(peer, [&] { admit(); return !peer.known(1u); });
 		peer.close();
@@ -594,7 +601,8 @@ TEST_CASE("StdSessionHost.ThePortCallsItsGamesHooksInUnrealsOrderOnEachPeersFram
 		client.frameThread = std::this_thread::get_id();
 		const ogsimhoststd::PeerScope scope(clientLog.context);
 		RecordingPeer peer(net.backendFor(10u, ognet::Role::Client), endpointConfig(ognet::Role::Client), &clientCalls);
-		peer.open(net.serverAddress());
+		if (!peer.open(net.serverAddress()))
+			return;
 		const bool joined = frameUntil(peer, [&]
 		{
 			for (const ogsimnet::RosterEntry& entry : peer.lanes().client()->roster().entries())
@@ -668,13 +676,31 @@ TEST_CASE("StdSessionHost.ThePresentControlsAreTheDefaultsWithTheGamesParkSnap",
 	STATIC_REQUIRE(floatBits(HsGame::kParkSnap) == floatBits(std::numeric_limits<float>::infinity()));
 }
 
+TEST_CASE("StdSessionHost.OpenOnAPortInUseReturnsFalseWithoutAnAbort", "[Session][StdSessionHost]")
+{
+	UdpNet net;
+	PeerLog log;
+	const ogsimhoststd::PeerScope scope(log.context);
+	Peer first(net.backendFor(kServerHostIndex, ognet::Role::Server), endpointConfig(ognet::Role::Server, net.serverBindPort()));
+	REQUIRE(first.open(std::nullopt));
+	net.serverOpened(kServerHostIndex);
+	const std::uint16_t taken = net.serverPort.load();
+	{
+		Peer second(net.backendFor(2u, ognet::Role::Server), endpointConfig(ognet::Role::Server, taken));
+		CHECK_FALSE(second.open(std::nullopt));
+	}
+	INFO("port " << taken << "; the host's log has " << log.size() << " lines");
+	CHECK(countContaining(log, "[Error][SimHost.Open] og-net's endpoint did not start") == 1u);
+	first.close();
+}
+
 TEST_CASE("StdSessionHost.StartFrameFromASecondThreadTripsTheThreadCheckOverUdp", "[.][StdSessionHostDeath]")
 {
 	PeerLog log;
 	const ogsimhoststd::PeerScope scope(log.context);
 	UdpNet net;
 	Peer client(net.backendFor(10u, ognet::Role::Client), endpointConfig(ognet::Role::Client));
-	client.open(loopback(9u));
+	REQUIRE(client.open(loopback(9u)));
 	REQUIRE(frameUntil(client, [&] { return client.netIoThread() != std::thread::id{}; }));
 	client.startSession(shippedNetcodeConfig(), arena());
 	REQUIRE(client.driver() != nullptr);
@@ -690,7 +716,7 @@ TEST_CASE("StdSessionHost.AServiceNetOpOffOgNetsIoThreadTripsTheExactRowOverUdp"
 	const ogsimhoststd::PeerScope scope(log.context);
 	UdpNet net;
 	Peer client(net.backendFor(10u, ognet::Role::Client), endpointConfig(ognet::Role::Client));
-	client.open(loopback(9u));
+	REQUIRE(client.open(loopback(9u)));
 	REQUIRE(frameUntil(client, [&] { return client.netIoThread() != std::thread::id{}; }));
 	client.startSession(shippedNetcodeConfig(), arena());
 	const Runtime::TickHost tickHost{ &client.runtime() };

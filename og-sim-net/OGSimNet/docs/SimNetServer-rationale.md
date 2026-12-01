@@ -5,7 +5,9 @@
 `SimNetServer<Game, HostT, TransportT, PolicyT>` is the authority's sim session over og-net. It drains the server's inbox,
 checks each input bundle against the roster, hands it to the reception coordinator with the same arguments the engine's input
 path uses, and sends as soon as it can (§16): each relay when its bundle is drained, the corrections and the clock after each
-batch of steps, the roster, the floor and the tier when they happen. The prohibitions that govern its lines are in
+batch of steps, the roster, the floor and the tier when they happen. With local-player events on, it also turns a client's
+`LocalPlayerRequest` into an ordered event beside that connection's attach and detach, for the host to take (§17). The
+prohibitions that govern its lines are in
 `SimNetServer-guards.md`; the host services it calls are described
 in `SimNetHost-rationale.md`.
 
@@ -98,9 +100,9 @@ refused bundle and a message on the wrong lane are all delivered messages. It is
 
 | record | what the session does |
 |---|---|
-| `Connected` | the liveness table, then **attach**: the connection joins the attached list and is sent its roster Snapshot, then the relay floor if one was published (§11) |
-| `Disconnected` | the liveness table, then **detach**: the connection leaves the attached list, and its last tier and last-sent correction ticks are forgotten |
-| a message | decoded as client-to-server on its lane (`simEnvelope::decode`); anything but an `InputBundleSet` is counted as `badDecode` |
+| `Connected` | the liveness table, then **attach**: the connection joins the attached list and is sent its roster Snapshot, then the relay floor if one was published (§11); then, with local-player events on, an `Attached` event (§17) |
+| `Disconnected` | the liveness table, then **detach**: the connection leaves the attached list, and its last tier and last-sent correction ticks are forgotten; then, with local-player events on, a `Detached` event (§17) |
+| a message | decoded as client-to-server on its lane (`simEnvelope::decode`); a `LocalPlayerRequest` is handled first (§17); anything else but an `InputBundleSet` is counted as `badDecode` |
 
 - The reception coordinator's claims for a disconnected wire are not dropped here. They go at the next reap at a dwell
   boundary (§7), when the handle reads dead, exactly as an engine connection's claims do today.
@@ -214,8 +216,9 @@ Each send leaves the transport at once (`SimNetTransport-rationale.md` §7), so 
    the last.
 4. **The reap** (§7) and **the window line** (§12), at the end of `afterInlineBatch`.
 
-**Roster messages, the floor and the tier are not part of a batch's sends.** They are sent when they happen (attach,
-`addCharacter`, `removeCharacter`, `publishFloor`, `publishTier`), in call order with the session's other sends.
+**Roster messages, the floor, the tier and local-player refusals are not part of a batch's sends.** They are sent when they
+happen (attach, `addCharacter`, `removeCharacter`, `publishFloor`, `publishTier`, `sendLocalPlayerRefusal` and a request the
+session refuses itself, §17), in call order with the session's other sends.
 
 **Broadcasts can precede a Snapshot.** Relays and the clock go by `broadcastExcept`, to every connection og-net has. A
 connection whose `Connected` is still in the inbox gets them before the session attaches it and sends its Snapshot. A client
@@ -291,17 +294,27 @@ Every 10 s of the host's `nowSeconds`, checked at the end of `afterInlineBatch` 
 - The window starts at the first check, and the first line also counts what happened before it.
 - The leading `[Warning]` is the og-simulation logger convention for the line's severity, as the `[RelayFlush]` line has:
   a dedicated server runs its net categories at Warning, so a lower line would not exist where it is needed.
+- **With local-player events on (§17) the line has two more fields at its end**, `localPlayerRequests=` and
+  `localPlayerRefusals=` (the window's well-formed requests and the refusals sent, `kSimNetServerLocalPlayersWindowFormat`). A
+  `static_assert` checks that this format is the one above with exactly those two fields appended, and the line-size check
+  covers its eighteen counters. **With events off the line is the one above, byte for byte**, so an Unreal server, which never
+  turns them on, writes the line it always wrote; `SimNetServer.WithLocalPlayerEventsOffARequestIsRefusedNotSupportedAndTheWindowLineIsUnchanged`
+  compares it with this file's golden, and the same line after a refused request keeps the off format.
 - `SimNetServerStats` (`stats()`) holds the session's own counters since construction: the line's `drains`, `msgs`
   (`messages`), `badDecode`, `refusedNotOwner`, `unknownSim`, `statesSent`, `relaysSent`, `overBudget` and `quotaDisconnects`,
-  plus the clocks, tiers, floors and roster messages sent, the refused adds (`addRefused`, §11) and the empty bundles its
-  channels dropped (`emptyBundles`, `SimNetChannel-rationale.md` §10). The last two are not on the line. `maxDepth` is kept per window only, and the inbox's counters are
+  plus the clocks, tiers, floors and roster messages sent, the refused adds (`addRefused`, §11), the empty bundles its
+  channels dropped (`emptyBundles`, `SimNetChannel-rationale.md` §10), and the local-player requests and refusals
+  (`localPlayerRequests`, `localPlayerRefusals`, §17, in either mode). `addRefused` and `emptyBundles` are not on the line; the
+  last two are on it only with events on. `maxDepth` is kept per window only, and the inbox's counters are
   the transport's (`inbox().stats()`).
 
 ## §13 Returns after checks
 
-Three checks have a return (or `continue`) right after them: a policy selecting too many candidates, `removeCharacter` of an
-unknown sim id, and a selected index past the candidates. They run only where `OG_CHECK` is compiled out (Shipping, and the
-standalone build with `NDEBUG`), and keep those builds from writing or reading out of bounds (G-06, G-07, G-08).
+Four checks have a return (or `continue`) right after them: a policy selecting too many candidates, `removeCharacter` of an
+unknown sim id, a selected index past the candidates, and a local-player refusal the codec cannot encode. They run only where
+`OG_CHECK` is compiled out (Shipping, and the standalone build with `NDEBUG`). The first three keep those builds from writing or
+reading out of bounds (G-06, G-07, G-08); the fourth keeps them from sending an empty Control message and counting it as a
+refusal (G-15).
 
 ## §14 Tests
 
@@ -330,8 +343,16 @@ its first pump (§7):
 - The channel is the session channel type, and an empty bundle is counted in `emptyBundles`; a host with `noteDelivered`
   sees one call per message record (a malformed set, a refused bundle and a message on the wrong lane included) with its lane
   and receive time, and none for connection events.
-- Four hidden `[.][OGSimDeath]` cases: one per `OG_CHECK` (three), and one that re-adds a removed sim id and reaches the
-  roster's never-reused check.
+- Local-player requests and events (§17, og-brawler-bevy task 50): with events off, the window case's own scene gives its golden
+  line byte for byte, no `[SimNet.LocalPlayer]` line and no event; a Join(1) then gets `NotSupported` (the bytes
+  `02 0C 01 01 01 01` to its connection), one line, no event, and the next window line keeps the off format. With events on, a
+  connection that connects, sends Join(1) and Leave(1) and drops inside one drain gives exactly `Attached, JoinRequested(1),
+  LeaveRequested(1), Detached`, with the `events=on` line and two `Queued` lines and no refusal sent; two connections whose
+  requests and drops interleave over two drains give the inbox's order; a request body of version 2 and one of index 8 are
+  `badDecode` and queue nothing; the host's `SessionFull` goes out as `02 0C 01 01 03 05` with its line; and the window line
+  carries `localPlayerRequests=1 localPlayerRefusals=1`.
+- Six hidden `[.][OGSimDeath]` cases: one per `OG_CHECK` (five, the two of task 50 included), and one that re-adds a removed
+  sim id and reaches the roster's never-reused check.
 
 `SimNetIsolationTest.cpp` (`[NetTransport][SimNetIsolation]`) checks the window line's inbox fields on a real transport: the
 quota refusals and the Control high-water mark, a quota disconnect, and, over two windows, a refused `Connected` and the event
@@ -419,3 +440,46 @@ The server session has the client's lifecycle queue (`SimNetClient-rationale.md`
   the oldest are dropped (`stageOverflowDrops`). Until og-session-runtime task 15 a frame-locked server published a ring once
   per frame per character, at the frame flush, and counted frames.
 - **The server's `[SimNet.Lifecycle]` line** (§15) is written when a queued registration is refused.
+
+## §17 Local-player requests and the ordered event stream (og-brawler-bevy task 50)
+
+A client asks the authority for a second local player (or gives one back) with a `LocalPlayerRequest` on the Control lane
+(`SimNetLocalPlayers-rationale.md` §1). The server session does not decide: it hands the request to its host in one ordered
+stream with the connection events, and sends the refusals the host asks for. The authority's seat desk that decides is
+og-sim-session's (task 51). The design is og-brawler-bevy's local co-op design, §6.2.
+
+- **Off by default.** `enableLocalPlayerEvents()` turns the stream on; an `OG_CHECK` requires that no drain has run yet, so
+  the stream holds an `Attached` for every connection the session ever attaches. It logs
+  `[SimNet.LocalPlayer] role=server events=on` once. Unreal's server never calls it.
+- **A request is handled before the input-set check** (`onMessage`). Its body is decoded with `localPlayerCodec::decodeRequest`;
+  a body the codec refuses (another version, an op that is not Join or Leave, an index above 7) is counted as `badDecode`, like
+  every malformed message, and nothing else happens. A version-1 body of the wrong length never gets here: the envelope refuses
+  it first (og-simulation's `SimEnvelope-rationale.md` §11), and it is `badDecode` the same way; a body of another version passes the envelope
+  and the codec refuses it as `Version`. A well-formed request counts `localPlayerRequests` and then:
+  - **events off:** the session answers at once with `NotSupported` (`sendLocalPlayerRefusal`);
+  - **events on:** it appends `JoinRequested` or `LeaveRequested` with the connection and the index, and logs
+    `[SimNet.LocalPlayer] role=server conn=<c> op=<Join|Leave> index=<i> result=Queued`.
+- **Connection events** (`onRecord`): with events on, `Connected` appends `Attached` after the attach, and `Disconnected`
+  appends `Detached` after the detach (their `localIndex` is `kRosterNotLocal`, 255: they name no seat). A record with
+  `kInvalidSimConnection` appends nothing, as it attaches nothing.
+- **Why one stream closes the design's gap G5.** The inbox hands out Control messages and connection events in the order they
+  were pushed (§3), and the session appends each event while it handles its record, so the stream is the inbox's order. A
+  request can never be seen after its own connection's `Detached`, and a `Detached` never before a request that arrived first.
+  A host that read connection events from the endpoint's connection handler on another thread could see them in either order.
+- **`takeLocalPlayerEvents(fn)`** calls `fn` once per event, in order, then clears them. Events not taken stay for the next
+  take, across drains; there is no per-drain or per-connection limit (the user, 2026-11-29): og-net's Control lane already caps
+  a connection's messages (`kControlMessagesPerSecond`, 200), and the transport closes a connection whose undrained Control
+  messages pass its quota (§3). The events move to a second vector before the calls, so `fn` may call
+  `sendLocalPlayerRefusal`; it runs on the owner thread, as the drain does.
+- **`sendLocalPlayerRefusal(conn, op, localIndex, reason)`** encodes the refusal (`localPlayerCodec::encodeRefusal`), sends it on
+  Control to that connection at once, counts `localPlayerRefusals` and logs
+  `[SimNet.LocalPlayer] role=server conn=<c> op=<op> index=<i> result=<reason>`. A refusal the codec cannot encode is an
+  `OG_CHECK`; where checks are off it sends nothing (G-15). It runs on the owner thread: the server has no flush, and a send from
+  another thread would race the owner (§16).
+- **One line per request and per refusal.** A request with events off has one line, its `NotSupported` refusal; with events on
+  it has its `Queued` line, and the host's refusal, if any, a second. The `[SimNet.` route row (`SimNetLogRoutes.h`) takes the
+  line at Log level; the line has no level token.
+- **A pull API on purpose.** The host concepts gain no server-side member and `SimNetServerHost.h` is not touched: the host takes
+  the events when it wants them. The window line keeps its off format (§12).
+- **Threads.** Everything above runs on the owner thread (the authority's runner). The host's desk takes the events and sends
+  its refusals from there too, after `drain()`.

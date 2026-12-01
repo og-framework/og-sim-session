@@ -12,6 +12,8 @@ struct SimClockRttSample;
 namespace ogsimnet
 {
 enum class SimNetStream : uint8_t { Input, State };
+enum class LocalPlayerOp : uint8_t;
+enum class LocalPlayerRefusal : uint8_t;
 
 template <class H>
 concept SimNetServerHost = requires(H& host, const char* line, SimConnectionId conn, uint8_t simId, uint32_t tick, double seconds)
@@ -115,6 +117,31 @@ concept SimNetHostHasNoClockSampleMember = requires { &simNetHostMemberNames::Cl
 template <class H>
 concept SimNetClockRttSampleHookWellFormed = SimNetClockRttSampleHook<H> || SimNetHostHasNoClockSampleMember<H>;
 
+template <class H>
+concept SimNetLocalPlayerRefusedHook = requires(H& host, LocalPlayerOp op, uint8_t localIndex, LocalPlayerRefusal reason)
+{
+	{ host.onLocalPlayerRefused(op, localIndex, reason) } -> std::same_as<void>;
+};
+
+namespace simNetHostMemberNames
+{
+struct LocalPlayerRefusedNames
+{
+	int onLocalPlayerRefused;
+};
+
+template <class H>
+struct LocalPlayerRefusedProbe : H, LocalPlayerRefusedNames
+{
+};
+} // namespace simNetHostMemberNames
+
+template <class H>
+concept SimNetHostHasNoLocalPlayerRefusedMember = requires { &simNetHostMemberNames::LocalPlayerRefusedProbe<H>::onLocalPlayerRefused; };
+
+template <class H>
+concept SimNetLocalPlayerRefusedHookWellFormed = SimNetLocalPlayerRefusedHook<H> || SimNetHostHasNoLocalPlayerRefusedMember<H>;
+
 namespace simNetHostSelfCheck
 {
 struct ReferenceServerHost
@@ -204,6 +231,27 @@ private:
 	void onClockSample(const SimClockRttSample& sample);
 };
 
+struct ReferenceLocalPlayerRefusedClientHost : ReferenceClientHost
+{
+	void onLocalPlayerRefused(LocalPlayerOp op, uint8_t localIndex, LocalPlayerRefusal reason);
+};
+
+struct HostWithATwoArgumentLocalPlayerRefusedHook : ReferenceClientHost
+{
+	void onLocalPlayerRefused(LocalPlayerOp op, LocalPlayerRefusal reason);
+};
+
+struct HostWithALocalPlayerRefusedHookThatReturnsBool : ReferenceClientHost
+{
+	bool onLocalPlayerRefused(LocalPlayerOp op, uint8_t localIndex, LocalPlayerRefusal reason);
+};
+
+struct HostWithAPrivateLocalPlayerRefusedHook : ReferenceClientHost
+{
+private:
+	void onLocalPlayerRefused(LocalPlayerOp op, uint8_t localIndex, LocalPlayerRefusal reason);
+};
+
 static_assert(SimNetServerHost<ReferenceServerHost>, "SimNetServerHost self-check: the reference server host must satisfy the concept");
 static_assert(SimNetClientHost<ReferenceClientHost>, "SimNetClientHost self-check: the reference client host must satisfy the concept");
 static_assert(!SimNetServerHost<ReferenceClientHost> && !SimNetClientHost<ReferenceServerHost>,
@@ -250,5 +298,21 @@ static_assert(!SimNetClockRttSampleHookWellFormed<HostWithATwoArgumentClockSampl
 	"SimNetClockRttSampleHookWellFormed: a host member named onClockSample that the client session cannot call as "
 	"onClockSample(const SimClockRttSample&) -> void (another arity, or private) is refused, because the session would "
 	"silently never call it and the clock would stay on the engine ping");
+static_assert(SimNetClientHost<ReferenceLocalPlayerRefusedClientHost> && SimNetLocalPlayerRefusedHook<ReferenceLocalPlayerRefusedClientHost>
+		&& SimNetLocalPlayerRefusedHookWellFormed<ReferenceLocalPlayerRefusedClientHost>
+		&& !SimNetHostHasNoLocalPlayerRefusedMember<ReferenceLocalPlayerRefusedClientHost>,
+	"SimNetLocalPlayerRefusedHook self-check: a client host with onLocalPlayerRefused(LocalPlayerOp, uint8_t, LocalPlayerRefusal) "
+	"is still a client host, has the hook, and the name probe sees it");
+static_assert(!SimNetLocalPlayerRefusedHook<ReferenceClientHost> && SimNetLocalPlayerRefusedHookWellFormed<ReferenceClientHost>
+		&& SimNetLocalPlayerRefusedHookWellFormed<ReferenceServerHost>,
+	"SimNetLocalPlayerRefusedHook: the hook is optional; a client host without an onLocalPlayerRefused member is well formed, and "
+	"the client session counts each refusal it drains as dropped (localPlayerRefusalsDropped)");
+static_assert(!SimNetLocalPlayerRefusedHookWellFormed<HostWithATwoArgumentLocalPlayerRefusedHook>
+		&& !SimNetLocalPlayerRefusedHookWellFormed<HostWithALocalPlayerRefusedHookThatReturnsBool>
+		&& !SimNetLocalPlayerRefusedHookWellFormed<HostWithAPrivateLocalPlayerRefusedHook>,
+	"SimNetLocalPlayerRefusedHookWellFormed: a host member named onLocalPlayerRefused that the client session cannot call as "
+	"onLocalPlayerRefused(LocalPlayerOp, uint8_t localIndex, LocalPlayerRefusal) -> void (another arity, another return type, "
+	"or private) is refused, because the session would silently never call it and the server's refusal would be counted "
+	"dropped");
 } // namespace simNetHostSelfCheck
 } // namespace ogsimnet

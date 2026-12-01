@@ -16,12 +16,14 @@ link adapter `StdSessionLink.h`.
 - **`PoseTable`:** the render sink (§3).
 - **`InputMailboxes`:** one input slot per character (§6).
 - **`StdGameInstanceHooks`:** the concept the port's game satisfies, and its self-check `stdGameSelfCheck` (§12).
+- **`StdAdmission`:** og-net's admit hook on a server: the build identity compare, then the seat desk's free seats (§13).
 - **`StdPort`:** the port the core is templated on (`HostPort-rationale.md` §2's Std column). It owns the game instance (§12), the
   og-net peer's threads, the lanes, the endpoint, the engine, the diagnostics, the pose table and the mailboxes, and keeps the
   tick driver between `beginFrames` and `endFrames`. Its link ownership is `Own`. Its bodies for the hooks og-brawler-bevy task 3b
   added are §11; the game's forwards are §12.
 - **`StdSessionHost`:** the port, then the core, and the frame sequence, the link's lifecycle and the connection handling (§2,
-  §5, §7), and the game's `beforeWorldBuild` (§12).
+  §5, §7), the game's `beforeWorldBuild` (§12), and the seats: the desk's host, the client's roster listing and the refused
+  registrations (§13).
 
 ## §2 A peer's lifetime, in Unreal's order
 
@@ -29,11 +31,14 @@ All on the peer's frame thread, the thread that built it inside its `PeerScope` 
 
 1. **`open`** is the net driver's start: the lanes' `beforeStart`, og-net's start, og-net's own I/O thread on a client (Unreal's
    `IoMode::OwnThread`; the server stays host-serviced, so its runner services og-net), `markStarted`, and a client's connect.
+   It returns `false`, after one `[Error][SimHost.Open]` line, when og-net's start fails (a port in use, for example), and
+   starts nothing else (§14).
 2. **`startSession`** is `BeginPlay`: it fills the core's `HostStart` (§5), calls the game's `beforeWorldBuild` (§12) and starts
    the session with the shipped `[OGNetcode]` values the caller passes and the static world. A client's og-net I/O thread is the
    session's `NetIo` row (§4).
-3. **`frame`** is one engine frame: the frame counter, the lanes' dispatch service (Unreal's `PostTickDispatch`), the core's
-   registration pump, the driver's `startFrame` and `endFrame`, and the link's flush (`TickFlush`).
+3. **`frame`** is one engine frame: the frame counter, the lanes' dispatch service (Unreal's `PostTickDispatch`), on an
+   authority with a seat desk the desk's `poll` (§13), the core's registration pump, the driver's `startFrame` and `endFrame`,
+   and the link's flush (`TickFlush`).
 4. **`close`** then **`stopSession`**: on a map change Unreal destroys the net driver before the world's `EndPlay` (in LoadMap), so
    the link's stop (and, through the runtime's stop handler, the client's component teardown) runs first and the runtime's `stop`
    second. The runtime supports both orders; this host takes that one.
@@ -69,7 +74,8 @@ thread and must trip the check.
 ## §5 The session start
 
 `startSession` asks for 60 catch-up steps and, on the authority, the 0.5 ms idle slack the Unreal smoke prints, and the
-backend's high-resolution wait. The static world is the caller's; its physics-only flags are all zero (the core's default,
+backend's high-resolution wait. Its third argument, `localPlayers` (empty by default), is the seat desk's configuration: on an
+authority it goes into `HostStart::localPlayers`, and a client's is ignored (a client has no desk). The static world is the caller's; its physics-only flags are all zero (the core's default,
 `SessionHostCore-rationale.md` §3), and the world identity is the endpoint configuration's build identity.
 
 ## §6 `InputMailboxes`: input posted on the frame thread, read on the step
@@ -81,12 +87,17 @@ with the provider (`Entity::provider`); a test may pass any other provider inste
 tick). Measured: `StdSessionHost.ALocalCharacterReadsTheLatestInputPostedForIt` (UDP) sees the authority integrate the posted
 input and nothing but it or the neutral input.
 
-## §7 Connections: today's handling behind one function
+## §7 Connections without a seat desk
 
-`admitConnections(prototypeOf, onChange)` is the authority's handling of og-net's connection events, as the headless test did it
-inline: a connected client gets the next sim id (from 1) and a character made from `prototypeOf(simId)`; when it disconnects, its
-character is removed. `onChange` sees each change, before the removal for a leave. Local co-op (task 51) replaces this one call
-site with og-sim-session's seat desk; until then every character has local index 0.
+An authority started with `localPlayers` seats its players through og-sim-session's desk (§13). Without it, the caller drives
+`admitConnections(onChange)` each frame, the authority's handling of og-net's connection events as the headless test did it
+inline: a connected client gets one seat, index 0, through the same seat host as the desk's (§13; its id and its character come
+from the game's `seatEntity`), and a disconnect vacates it, removing the character. `onChange` sees each change, before the
+removal for a leave. Since task 51b the host assigns no id itself: the ids are the game's.
+
+With a desk, `admitConnections` fails an `OG_CHECK`: the desk takes the connection's attach and detach in the order of og-sim-net's
+event stream, after the requests that came before them, and reading og-net's connection events as well would seat a connection
+twice, or keep a character a Join created after its connection's disconnect was already handled (task 51b's control (b)).
 
 ## §8 The UDP backend
 
@@ -120,7 +131,8 @@ first two files' own changes.
 | the debug name was "headless" + id | `EntityPolicy::debugNameOf` gives "std" + id | §1 |
 | the null render sink | the pose table, seeded at registration | §3 |
 | no input mailboxes | `postInput`, `mailboxProvider` | §6 |
-| the server's connection handling was the test's | `admitConnections` | §7 |
+| the server's connection handling was the test's | og-sim-session's seat desk, or `admitConnections` without one | §7, §13 |
+| the host assigned the sim ids (from 1) | the game's `seatEntity` | §13 |
 | og-net's test network only, the host built its backend from the network | any og-net backend, the caller's; UDP through `udpBackendOptions` | §8, `StdPlatform-rationale.md` §4 |
 | no hold on the authority | the table holds the entity's handle while the runner creates its bodies (empty for Std) | `SessionHostCore-rationale.md` §4 |
 | a leave did nothing for the engine | every leave runs the port's `onUnregistered` (the pose table forgets the id) | `SessionHostCore-rationale.md` §5 |
@@ -176,12 +188,13 @@ thread. One host is one game: an authority and two clients in one process have t
 | `presentAuthoritySlice(simId, slice)` | `presentAuthoritySlice(session, id, slice)` |
 | `spawnPositionOf(simId) const`, returning `std::optional<glm::vec3>` | none: Unreal reads the capsule |
 | a `float` `kParkSnap` | `TraitsT::EngineBinding::kParkSnap` |
+| `seatEntity(connection, localIndex, poseOf)`, returning `std::optional<std::pair<uint32_t, SimulatableT>>` (task 51b, §13) | none: Unreal's game mode spawns the pawn, and its roster takes the id |
 
 Each hook returns `void`. The rule for the names and the order: Unreal's name, and Unreal's parameters in Unreal's order, with
 the engine-only ones dropped (the world, the character, the session) and the net mode as `bool isAuthority`. So a later Unreal
 delegation reads one to one. The port's constructor checks the concept for `Game`, the traits' simulatable and static data, and
-`Game::AuthorityPresentationSlice`. `stdGameSelfCheck` holds a conforming game and ten negatives: eight with one requirement
-missing each, `onUnregistered(simId, bool)` (the port's arity), and `beforeWorldBuild(staticData, isAuthority,
+`Game::AuthorityPresentationSlice`. `stdGameSelfCheck` holds a conforming game and twelve negatives: nine with one requirement
+missing each, `seatEntity` returning the sim id only (§13), `onUnregistered(simId, bool)` (the port's arity), and `beforeWorldBuild(staticData, isAuthority,
 compositionExists)` (the design's revision 0). There is no game base class with empty hooks: a game that inherited one would
 compile with a hook it forgot.
 
@@ -237,3 +250,54 @@ origin. Nothing simulated reads the pose table.
 - og-brawler-tests' `OGBrawlerStdTests` has the brawler's: `BrawlerStdGame.TheStdPortsPresentControlsAreTheDefaultsWithTheBrawlersParkSnap`
   (the defaults with 500) and `BrawlerStdGame.ClientsJoinAtTheirSpawnSlotsAndALeaversSlotGoesToTheNextJoiner` (spawn slots,
   poses, the release, the clients' seed and the pose table's seeds, over og-net's test network).
+
+## §13 Seats (og-brawler-bevy task 51b)
+
+og-sim-session's seat desk (`SessionAuthorityPlayers`, its `SessionLocalPlayers-rationale.md`) decides which seats exist; the Std
+host makes and removes the characters. The desk exists on an authority whose `startSession` was given `localPlayers`.
+
+**The poll.** `frame` calls the desk's `poll` with the host's seat host before the core's registration pump, on the frame thread
+(the desk's `PollPlayerEvents` row). The seat host (`StdSessionHost::SeatHost`, checked against og-sim-session's `SessionSeatHost`
+by a `static_assert` in the constructor) implements the desk's three calls:
+
+| desk call | the host |
+|---|---|
+| `seatGranted(conn, index)` | asks the game for the seat's entity: `seatEntity(conn, index, poseOf)` returns the sim id and the prototype, or nothing. Nothing answers `false` (the desk frees the seat and sends `SpawnFailed`). Otherwise it records the seat, logs `[SimHost.Seat] granted conn= index= id=`, and queues the entity (owner `conn`, remote, local index `index`, no provider) for the same frame's pump |
+| `seatVacated(conn, index)` | forgets the seat, logs `[SimHost.Seat] vacated …` and removes the entity (`removeEntity` handles a pending and a registered one) |
+| `refuseConnection(conn)` | logs `[Warning][SimHost.Seat] refused conn=…: the session is full; disconnecting` and asks og-net to disconnect it (a command, safe on the frame thread) |
+
+`poseOf(simId)` is the render sink's anchor, the host's latest authority pose of that id, which a game uses to place a joiner
+beside its primary (og-brawler's `BrawlerStdGame`, through `placeAt` before the bodies exist).
+
+**Never `spawnFailed` from inside `seatGranted`** (task 51's review N1): a failure known at once is `return false`. A refusal
+that comes later, a registration the runner refuses, reaches the core's `pumpRegistrations(onRefused)`; the host then forgets the
+seat, runs the port's `onUnregistered` for the id (the game forgets it), logs `[Warning][SimHost.Seat] spawnFailed …` and calls
+the desk's `spawnFailed(conn, index)`. A seat granted or vacated for a connection the host is closing after `refuseConnection` is
+handled like any other; the connection's later `Detached` vacates the rest (task 51's review N3).
+
+**The ids are the game's.** The host keeps no counter. og-sim-session's test game (`HsGame`) has its own; og-brawler's
+`BrawlerStdGame` takes them from its `BrawlerSeatPolicy` (never reused; exhaustion answers nothing, so `SpawnFailed`).
+
+**The admit hook.** `StdPort` builds og-net's endpoint with a configuration whose `admit` is `StdAdmission`'s (server only; a
+caller's own hook is refused by an `OG_CHECK`). It refuses a hello whose build identity differs from the configuration's
+(`BuildMismatch`), then, once `startSession` has attached the desk, one that finds no free seat (`ServerFull`, the desk's
+lock-free `seatsFree()`, read on og-net's servicing thread, the authority's runner). The identity compare is G-01: og-net skips its
+own compare when a hook is set. A handshake that races past the count meets the desk's backstop (`refuseConnection`). The host
+detaches the desk in `stopSession` and in its destructor. The hook lives in `m_admission`, declared before the endpoint
+(the port's offset `static_assert`).
+
+**The client.** `forEachRosterEntry(fn)` lists the roster entries the client's link holds (og-sim-net's locked bindings, task 50);
+they fill once the session is attached, so before `startSession` a client reads og-sim-net's roster as before.
+`adoptRoster(prototypeOf, localProvider)` queues an entity for every entry it does not know yet whose bind step is `Ready`: local
+(with `localProvider(simId)` and the entry's local index) when the roster says so, remote otherwise.
+
+**The tests.** og-sim-session's `HeadlessSession.LocalPlayersJoinAndLeaveEngineFree`, `…TheSeatDesksAdmitHookStillRefusesAnotherBuildIdentity`,
+`…AJoinThenADisconnectInOneDrainLeavesNoCharacterForTheDeadConnection` and `…ACharacterAddedAtCapacityBeforeTheRemovedOnesReleaseWaitsForItsSlot`
+(`HeadlessScenario-rationale.md` §5 to §8); og-brawler-tests' `BrawlerStdGame.AJoinerOfIndexOneStandsBesideItsPrimaryAtItsFirstAuthorityPose`.
+
+## §14 `open`'s result
+
+`open` returns `bool` and is `[[nodiscard]]`. Before task 51b it `OG_CHECK`ed og-net's start, so a port in use aborted the
+process; the C ABI probed the port first to avoid that, which still raced (task 4's A8). Now a failed start logs one line and
+returns `false`; the host stays closed and may be destroyed. og-sim-host's `StdSessionHost.OpenOnAPortInUseReturnsFalseWithoutAnAbort`
+opens a second server on the first's UDP port: `false`, the line once, no abort.

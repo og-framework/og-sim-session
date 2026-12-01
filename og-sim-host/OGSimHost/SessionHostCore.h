@@ -49,6 +49,8 @@ struct HostStart
 	bool            highResolutionWait        = false;
 	std::thread::id netIoThread{};
 	double          stepSeconds               = 0.0;
+
+	std::optional<ogsession::LocalPlayerAdmissionConfig> localPlayers;
 };
 
 struct HostWorld
@@ -129,6 +131,7 @@ public:
 		start.physicsOnlyShapes = world.physicsOnlyShapes;
 		start.staticWorld = world.statics;
 		start.netIoThread = hostStart.netIoThread;
+		start.localPlayers = hostStart.localPlayers;
 		return start;
 	}
 
@@ -186,15 +189,26 @@ public:
 
 	void pumpRegistrations()
 	{
+		pumpRegistrations([](const Entity&) {});
+	}
+
+	template <typename RefusedF>
+	void pumpRegistrations(RefusedF&& onRefused)
+	{
 		auto& pending = m_table.pending();
+		std::vector<Entity> refused;
 		for (auto it = pending.begin(); m_runtime.getManager().has_value() && it != pending.end();)
 		{
 			const HostRegisterStatus status = tryRegisterNow(it->second);
+			if (status == HostRegisterStatus::Refused)
+				refused.push_back(std::move(it->second));
 			if (status == HostRegisterStatus::Ready || status == HostRegisterStatus::Refused)
 				it = pending.erase(it);
 			else
 				++it;
 		}
+		for (const Entity& entity : refused)
+			onRefused(entity);
 	}
 
 	void removeEntity(uint32_t simId, const Handle& handle)
