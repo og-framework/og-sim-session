@@ -267,8 +267,11 @@ link's frame doors on the test thread; an attached session's steps drain on a ne
   task 76a), on the bindings alone:
   - with the hold on, corrections at 10 and 18 for a listed id leave 18 held; after the registration nothing is held and a
     correction at 26 is not held; after the unregister nothing is held until a correction at 34; after the Remove nothing;
-    a correction for an unlisted id is never held, not even once that id is added;
-  - over a counting lock, with the hold off, a scripted roster-and-correction sequence holds nothing and `holdFirstState`
+    the id added again holds nothing until a correction at 60, and an unregister with no correction after the registration
+    leaves nothing held until a correction at 70; a correction for an unlisted id is never held, not even once that id is
+    added;
+  - over a counting lock, with the hold off, a scripted roster-and-correction sequence (including a listed id marked before
+    any correction for it) holds nothing and `holdFirstState`
     takes the lock 0 times (8 times with it on); with it on and off, every verdict equals a pure `SimNetBindings`' at every
     step;
   - an attach clears a held copy: a `SimNetLinkClientHost` over the bindings holds a correction while a session is attached,

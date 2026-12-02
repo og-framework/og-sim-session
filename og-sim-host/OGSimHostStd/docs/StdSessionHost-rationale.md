@@ -20,10 +20,10 @@ link adapter `StdSessionLink.h`.
 - **`StdPort`:** the port the core is templated on (`HostPort-rationale.md` §2's Std column). It owns the game instance (§12), the
   og-net peer's threads, the lanes, the endpoint, the engine, the diagnostics, the pose table and the mailboxes, and keeps the
   tick driver between `beginFrames` and `endFrames`. Its link ownership is `Own`. Its bodies for the hooks og-brawler-bevy task 3b
-  added are §11; the game's forwards are §12.
+  added are §11; the game's forwards are §12. A client's approved starts are §15.
 - **`StdSessionHost`:** the port, then the core, and the frame sequence, the link's lifecycle and the connection handling (§2,
-  §5, §7), the game's `beforeWorldBuild` (§12), and the seats: the desk's host, the client's roster listing and the refused
-  registrations (§13).
+  §5, §7), the game's `beforeWorldBuild` (§12), the seats: the desk's host, the client's roster listing and the refused
+  registrations (§13), and the client's start at the authority's state (§15).
 
 ## §2 A peer's lifetime, in Unreal's order
 
@@ -150,11 +150,11 @@ are the lines the core ran itself before, or nothing; task 4c added the game's c
 | Hook | Std body |
 |---|---|
 | `afterRegistered(simId, isAuthority, handle)` | the game's `afterRegistered`, then the pose table's seed; the handle is empty |
-| `onUnregistered(simId, runnerKnewIt)` | the game's `onUnregistered`, then the pose forget, whatever the runner answered |
+| `onUnregistered(simId, runnerKnewIt)` | the game's `onUnregistered`, then the pose forget, whatever the runner answered, then the id's approved start, if any, is forgotten (§15) |
 | `makeBodyRequest(runtime, request)` | the request the core built: the body key from the entity key, the debug name, the role, the runtime's slot for the key and the static data |
 | `releaseBodies(runtime, simId, handle)` | the runtime's `forgetBodies` (without the slot) and `releaseBodySlot` for the body key, which the core ran before `onUnregistered`; it now runs after it, and the pose forget does not touch the bodies |
 | `releaseHeldBodies(runtime, simId, held)` | the same as `releaseBodies` with the empty handle: the Std body key is made from the sim id, so the held token (empty) is not needed |
-| `bodiesCreated(simId, simulatable, handle, isAuthority)` | the fold check, then the game's `afterBodiesCreated` (§12); task 3b's body was empty, as the core's own hook had been |
+| `bodiesCreated(simId, simulatable, handle, isAuthority)` | the fold check, then the game's `afterBodiesCreated` (§12), then, on a client with the client start on, the game's `startFromAuthority` with the approved start (§15); task 3b's body was empty, as the core's own hook had been |
 | `beforePresent()`, `afterPostPhysics()` | nothing |
 
 The Std host leaves `HostStart::stepSeconds` at 0, so its step is still one tick of the game's tick rate as a float division.
@@ -289,7 +289,9 @@ detaches the desk in `stopSession` and in its destructor. The hook lives in `m_a
 **The client.** `forEachRosterEntry(fn)` lists the roster entries the client's link holds (og-sim-net's locked bindings, task 50);
 they fill once the session is attached, so before `startSession` a client reads og-sim-net's roster as before.
 `adoptRoster(prototypeOf, localProvider)` queues an entity for every entry it does not know yet whose bind step is `Ready`: local
-(with `localProvider(simId)` and the entry's local index) when the roster says so, remote otherwise.
+(with `localProvider(simId)` and the entry's local index) when the roster says so, remote otherwise. Since og-brawler-bevy task
+76b it forwards to `adoptRoster(prototypeOf, localProvider, startGate)` with a gate that always answers `true`; with the client
+start off (the default) that overload runs this loop and never calls the gate (§15).
 
 **The tests.** og-sim-session's `HeadlessSession.LocalPlayersJoinAndLeaveEngineFree`, `…TheSeatDesksAdmitHookStillRefusesAnotherBuildIdentity`,
 `…AJoinThenADisconnectInOneDrainLeavesNoCharacterForTheDeadConnection` and `…ACharacterAddedAtCapacityBeforeTheRemovedOnesReleaseWaitsForItsSlot`
@@ -301,3 +303,107 @@ they fill once the session is attached, so before `startSession` a client reads 
 process; the C ABI probed the port first to avoid that, which still raced (task 4's A8). Now a failed start logs one line and
 returns `false`; the host stays closed and may be destroyed. og-sim-host's `StdSessionHost.OpenOnAPortInUseReturnsFalseWithoutAnAbort`
 opens a second server on the first's UDP port: `false`, the line once, no abort.
+
+## §15 The client's start at the authority's state (og-brawler-bevy task 76b)
+
+A client can start each character it adopts from the authority's state its link already holds, instead of from the
+prototype's: og-sim-net's held first state, the newest correction of each listed, unregistered character (og-sim-net's
+`SimNetLink-rationale.md` §12). No wire change. It is off by default, and Unreal compiles none of this header.
+
+**The game's hook.** `StdGameClientStartHook<Game, Simulatable>` is an optional game member,
+`startFromAuthority(simulatable, simId, const StateType& state, authorityTick) -> void`, where `StateType` is the simulatable's
+`StateType`. It is not one of `StdGameInstanceHooks`, so `HsGame` and the concept's twelve negatives (§12) are unchanged.
+`StdGameClientStartHookWellFormed` is "has the hook, or has no member of that name": the name probe
+(`stdGameMemberNames::ClientStartProbe`) is the pattern of og-sim-net's optional host hooks (`SimNetHost-rationale.md` §4a). The
+port's constructor `static_assert`s it, so a member of that name with another shape (a mutable state, another return type,
+private) does not compile; it would never be called. `stdGameSelfCheck` holds a game with the hook and those three negatives.
+
+**The switch.** `StdSessionHost::startClientsAtAuthority()` is declared `requires StdGameClientStartHook<Game, Simulatable>`, so
+a game without the hook cannot turn it on: the refusal is at compile time. It `OG_CHECK`s a client before `startSession`, then
+enables og-sim-net's hold (`editBindings().enableFirstStateHold()`) and the port's client starts (`enableClientStarts`).
+**Before `startSession`:** the held copies begin at the link's attach, which the client's session start makes (the Std link's
+`bindClientSession` calls `SimNetLink::attachSession`, whose `seedFrom` clears every copy), and `enableFirstStateHold` itself
+refuses a table that already lists an entry.
+
+**The gated adoption.** `adoptRoster(prototypeOf, localProvider, startGate)`, where the gate is
+`bool startGate(uint32_t simId, const StateType& state, uint32_t authorityTick)`:
+
+- **Switch off:** the loop of §13. The gate is never called.
+- **Switch on,** for each listed entry the core does not know yet whose bind step is `Ready` (the verdict is og-sim-net's,
+  unchanged):
+  1. the entry's wait, `{ since, lastWarned }`, inserted at `now` (`monotonicSeconds()`, read once per call) if it is missing;
+  2. `heldFirstState(simId)`; none means it waits;
+  3. the copy decoded into a value-initialized `StateType` with `readInto`, whose return value is the tick, and the gate asked
+     with the state as const;
+  4. on `true`: `approveClientStart(simId, { state, tick, now - since })`, the wait erased, and the entity queued exactly as
+     §13's loop queues it (local flag, provider and local index).
+  5. Otherwise it waits: once `kClientStartWaitWarnSeconds` (2.0) have passed since the wait began or since its last line, it
+     logs `[Warning][SimHost.ClientStart] simId= waits to start: seconds= held=` (seconds since the wait began; held is
+     whether step 2 found a copy). So the line repeats every 2 s while the wait lasts.
+- **After the loop:** the waits of ids not listed this call are forgotten, and every approval whose id the core no longer
+  knows is swept (`sweepClientStarts`).
+- **The two-argument overload** forwards with a gate that always answers `true`. So a host that turns the switch on without a
+  gate of its own still waits for a held state and starts from it.
+
+**Why the sweep.** An approval is consumed by `bodiesCreated` and forgotten by the port's `onUnregistered`.
+
+- **A client's refusal comes after the bodies, so it never leaves an approval.** On a client, `Refused` comes only from
+  `SessionLifecycle::finishQueued`. `SessionRuntime::tryRegisterPrediction` queues a registration only on a call after the one
+  that ran `bodiesCreated`, which consumed the approval. A verdict mismatch before the bodies is an `OG_CHECK` abort
+  (`SessionLifecycle.h:378`), not a refusal.
+- **What the sweep covers:** an approved entity that still has no bodies and is removed while the core has no session.
+  `SessionHostCore::removeEntity` drops it from the pending entities and returns (`SessionHostCore.h:217-219`) before
+  `onUnregistered`, so its approval stays. With a session, `removeEntity` reaches `onUnregistered` and then
+  `forgetClientStart`.
+- **Why it matters:** a left-over approval would let a later direct `addEntity` of that id pass G-02.
+- **No case covers it:** seeing it needs a stop and then a second session on the same host.
+
+**There is no timeout, by design** (og-brawler-bevy's task 76 design, §4.3). A start without ground is unsound, so the wait has
+no end of its own: its bound is the terrain provider's contract, and the 2 s line makes a broken contract visible.
+og-brawler-bevy's tasks 20 and 58 gate on it.
+
+**The hook call.** `StdPort::bodiesCreated`, after the fold check and the game's `afterBodiesCreated`, inside
+`if constexpr (StdGameClientStartHook<Game, SimulatableT>)`, on a client with the switch on:
+
+1. finds the approval, and `OG_CHECK`s that it exists (G-02);
+2. calls the game's `startFromAuthority` with the approval's state and tick (G-03);
+3. logs `[SimHost.ClientStart] simId= authorityTick= waitedSeconds=`;
+4. erases the approval.
+
+**Order and threads.** The hook runs after `afterBodiesCreated` and before the registration is queued: the runtime calls
+`bodiesCreated` on the first `tryRegisterPrediction` call that creates the bodies, and the lifecycle's `tryRegister`, which marks
+the bindings registered through `markRegisteredIfReady` (`SessionLifecycle.h:368`), runs on a later call. Everything here runs
+on the client's frame thread: `adoptRoster`, the core's pump inside `frame` that calls `bodiesCreated`, and the link's stop that
+calls `onUnregistered`. The registration's mark does too (`tryRegister` checks `SessionOp::TryRegister`, a frame-thread row of
+the prediction table, `SessionThreads.h:76`). So nothing registers the id between the gate's read and the hook. The
+approvals need no lock.
+
+**Why the approved state (G-03).** The gate approved that state: og-brawler-bevy's gate opens once the ground around its
+position is applied, so the start must be that state, not a newer one. In the Std host the two can differ only when a step runs
+between the approval and the bodies: `frame` pumps the registrations before the driver's steps, and an attached client session
+drains its corrections at the start of each step (the link's `drainClient_Step`). When `createBodies` succeeds on the first pump
+after the approval, a re-read would return the approved copy itself. When it stays Pending for a frame, a re-read would return a
+newer one.
+
+**What is not changed.** og-sim-net's verdict and `markRegisteredIfReady` are untouched (`SimNetLink-rationale.md` §12): a held
+state never holds back a registration. The Std host waits in `adoptRoster`, before it queues the entity, instead. `SessionHostCore.h`
+is not changed either: the approvals and the hook are the Std port's, so the core stays shared with Unreal's future port
+(og-brawler-bevy tasks 65 to 67). Unreal starts a client's character at the server actor's location through its own replication,
+and does not use this.
+
+**The tests** (og-sim-host, UDP, one authority and one client over `ClientStartGame`, which records `startFromAuthority`):
+
+- `StdSessionHost.AClientWithTheSwitchStartsEachCharacterFromTheStateItsGateApproved`: the client turns the switch on before
+  `open`, and after each `frame` calls `adoptRoster` with a gate that refuses its first 5 calls and sleeps 100 ms before the
+  `true` on the 6th. Right after that approval the case runs the driver's steps once (`startFrame`, then `endFrame` in block mode
+  1), so a newer copy is held when `bodiesCreated` runs, and checks that it is. The client's sequence for its id is
+  `afterBodiesCreated`, `startFromAuthority`, `afterRegistered`, `onUnregistered`; there is one start, every call is on the frame
+  thread, the hook's tick and script part equal the 6th gate call's, the script part's `integrations` and `inputSum` match the
+  authority's first records for the id (the last of them within a tick of the hook's tick), and the entity is first known in
+  the frame of the 6th call.
+- `StdSessionHost.AClientWaitingToStartLogsEveryTwoSeconds`: a gate that opens 4.5 s after its first call; exactly two waiting
+  lines (seconds 2.0 and 4.0, `held=1`), then one start line with `waitedSeconds` of at least 4.5.
+- `StdSessionHost.TheClientStartSwitchNeedsTheGameHook`, at compile time: `startClientsAtAuthority` cannot be called on a host
+  of `HsGameTraits` and can on one of `ClientStartTraits`.
+- `StdSessionHost.AClientEntityAddedOutsideTheGatedAdoptionTripsTheStartCheck` (hidden, `[.][StdSessionHostDeath]`): a direct
+  `addEntity` on a client with the switch on aborts at G-02.

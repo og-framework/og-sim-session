@@ -139,6 +139,36 @@ header.
   client and server hosts are well formed without it; a host whose `onLocalPlayerRefused` takes two arguments, one whose hook
   returns `bool`, and one with a private hook are not well formed.
 
+## §4d The optional stored-correction hook, `onCorrectionStored` (og-brawler-bevy task 76a)
+
+| service | meaning |
+|---|---|
+| `onCorrectionStored(uint8_t simId, const CorrectionStateBuffer& buffer)` | optional, client host only: the client session has just stored this correction for `simId` in its channel, and `buffer` is the stored buffer. Called by the client session on the drain's thread, last in `onCorrection`: after the wire checks, the arrival channel, the stale filter and a successful `storeCorrection` (`SimNetClient-rationale.md` §7, step 7, and §21) |
+
+- **Why it exists.** A client can start a new character at the authority's state from the correction it already receives,
+  without a wire change. og-sim-net's link host uses the hook to hold each listed, unregistered character's newest correction
+  for the frame thread (`SimNetLink-rationale.md` §12); og-sim-host's Std host starts a character from it
+  (og-brawler-bevy task 76b).
+- **Shape and checks.** The pattern of §4b: `SimNetCorrectionStoredHook<H>` is the call shape
+  `onCorrectionStored(uint8_t, const CorrectionStateBuffer&) -> void`, called under `if constexpr`;
+  `SimNetHostHasNoCorrectionStoredMember<H>` is the name probe (its own `CorrectionStoredNames` struct);
+  `SimNetCorrectionStoredHookWellFormed<H>` is "has the hook, or has no member of that name", and the client session
+  `static_assert`s it. The header names `CorrectionStateBuffer` (global namespace, og-simulation) by a forward declaration only,
+  as it does `SimClockRttSample`.
+- **The buffer is read through the channel's const accessor** (`std::as_const(*target)`): the mutable
+  `getSyncedCorrectionStateBuffer()` marks the channel dirty (`SimNetChannel-guards.md` G-01). So the hook leaves the channel's
+  `isDirty()` as it was (`SimNetClient-guards.md` G-15).
+- **The link's client host has it.** `SimNetLinkClientHost::onCorrectionStored` returns while no session is attached, and
+  otherwise hands the buffer to the bindings' `holdFirstState`, which does nothing (one atomic load) until
+  `enableFirstStateHold` was called. Unreal's client host is that link host and never enables the hold. Because the hook is
+  optional for the session, `SimNetLink`'s constructor also `static_assert`s `SimNetCorrectionStoredHook<ClientHost>`: a link
+  host that lost the hook would compile and silently never hold.
+- **Without the hook** a host compiles unchanged and the session stores each correction as before. The server session has no
+  such call.
+- **Self-check:** a client host with the hook is still a client host, has the hook, and the probe sees it; the plain reference
+  client and server hosts are well formed without it; a host whose hook takes a mutable buffer, one whose hook returns `bool`,
+  and one with a private hook are not well formed.
+
 ## §5 Tests
 
 The reference shapes are the header's self-check. `SimNetServerTest.cpp` instantiates the server session with a fake host
@@ -147,4 +177,6 @@ client session. `SimNetLifecycleUnregisteringHookTest.cpp` gives both sessions a
 character is still in storage at the call (§4a). The route test (`[SimNetClockRoute]`) drives a real `SimNetClockClient` ping and pong
 into a client session with and without `onClockSample`, and the hold test (`[SimNetClockHold]`) the hold while the listener is
 unbound (§4b; `SimNetClient-rationale.md` §15, §19). `SimNetClientTest.cpp` drives a refusal into a client session with and
-without `onLocalPlayerRefused` (§4c; `SimNetClient-rationale.md` §20).
+without `onLocalPlayerRefused` (§4c; `SimNetClient-rationale.md` §20). Its scripted client host has `onCorrectionStored`, and
+`SimNetClient.AStoredCorrectionReachesTheHookAfterTheStaleFilterAndLeavesTheChannelClean` checks the calls, the stored bytes
+and the clean channel (§4d); `SimNetFirstStateHoldTest.cpp` covers the link host's hold (`SimNetLink-rationale.md` §12).

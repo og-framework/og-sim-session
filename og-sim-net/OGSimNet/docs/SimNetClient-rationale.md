@@ -593,4 +593,4 @@ can start a new character at the authority's position without a wire change.
   it dirty (`SimNetChannel-guards.md` G-01). The const overload is the one the server's own flush reads
   (`SimNetServer.h`'s `std::as_const(channel)`). A client channel's `isDirty()` stays what it was.
 - **Without the hook** a host compiles unchanged and the session stores the correction as before. `SimNetHost-rationale.md`
-  does not list this hook yet (its §4–§4c describe the other optional hooks).
+  §4d lists this hook beside the other optional hooks (§4–§4c).

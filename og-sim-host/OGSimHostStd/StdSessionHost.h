@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: MPL-2.0
 // docs/StdSessionHost-rationale.md · docs/StdSessionHost-guards.md
 
+#include <algorithm>
 #include <atomic>
 #include <concepts>
 #include <cstdint>
@@ -29,6 +30,7 @@
 #include "OGSimNet/SimNetIdle.h"
 #include "OGSimNet/SimNetServer.h"
 #include "OGSimulation/Network/LocalInputCache.h"
+#include "OGSimulation/Network/SimPayloadBuffers.h"
 #include "OGSimulation/OGAssert.h"
 #include "OGSimulation/SimulationTimeContext.h"
 #include "OGSimulation/StaticGeometry.h"
@@ -187,6 +189,32 @@ concept StdGameInstanceHooks = requires(GameT& game, const GameT& constGame, Sim
 	requires std::same_as<std::remove_cvref_t<decltype(GameT::kParkSnap)>, float>;
 };
 
+template <typename GameT, typename SimulatableT>
+concept StdGameClientStartHook = requires(GameT& game, SimulatableT& simulatable, uint32_t simId,
+	const typename SimulatableT::StateType& state, uint32_t authorityTick)
+{
+	{ game.startFromAuthority(simulatable, simId, state, authorityTick) } -> std::same_as<void>;
+};
+
+namespace stdGameMemberNames
+{
+struct ClientStartNames
+{
+	int startFromAuthority;
+};
+
+template <typename GameT>
+struct ClientStartProbe : GameT, ClientStartNames
+{
+};
+} // namespace stdGameMemberNames
+
+template <typename GameT>
+concept StdGameHasNoClientStartMember = requires { &stdGameMemberNames::ClientStartProbe<GameT>::startFromAuthority; };
+
+template <typename GameT, typename SimulatableT>
+concept StdGameClientStartHookWellFormed = StdGameClientStartHook<GameT, SimulatableT> || StdGameHasNoClientStartMember<GameT>;
+
 namespace stdGameSelfCheck
 {
 struct Simulatable
@@ -337,6 +365,31 @@ struct BeforeWorldBuildWithTheStaticDataFirst : ConformingGame
 	void beforeWorldBuild(StaticData&, bool, bool) {}
 };
 
+struct StartSimulatable
+{
+	using StateType = int;
+};
+
+struct ClientStartGame : ConformingGame
+{
+	void startFromAuthority(StartSimulatable&, uint32_t, const int&, uint32_t) {}
+};
+
+struct ClientStartWithAMutableState : ConformingGame
+{
+	void startFromAuthority(StartSimulatable&, uint32_t, int&, uint32_t) {}
+};
+
+struct ClientStartThatReturnsBool : ConformingGame
+{
+	bool startFromAuthority(StartSimulatable&, uint32_t, const int&, uint32_t) { return true; }
+};
+
+class ClientStartPrivate : public ConformingGame
+{
+	void startFromAuthority(StartSimulatable&, uint32_t, const int&, uint32_t) {}
+};
+
 static_assert(StdGameInstanceHooks<ConformingGame, Simulatable, StaticData, Slice>,
 	"StdGameInstanceHooks self-check: a game with Unreal's six instance hooks in Unreal's parameter order, without the engine "
 	"types, its spawnPositionOf and a float kParkSnap satisfies the concept");
@@ -376,6 +429,19 @@ static_assert(!StdGameInstanceHooks<OnUnregisteredWithTheRunnersAnswer, Simulata
 static_assert(!StdGameInstanceHooks<BeforeWorldBuildWithTheStaticDataFirst, Simulatable, StaticData, Slice>,
 	"StdGameInstanceHooks self-check: beforeWorldBuild takes Unreal's order (isAuthority, compositionExists, staticData), the "
 	"engine parameters dropped; the std-game design's revision 0 put the static data first");
+static_assert(StdGameClientStartHook<ClientStartGame, StartSimulatable>
+		&& StdGameClientStartHookWellFormed<ClientStartGame, StartSimulatable> && !StdGameHasNoClientStartMember<ClientStartGame>,
+	"StdGameClientStartHook self-check: a game with startFromAuthority(simulatable, simId, const StateType&, authorityTick) has "
+	"the hook, and the name probe sees it (og-brawler-bevy task 76b)");
+static_assert(!StdGameClientStartHook<ConformingGame, StartSimulatable> && StdGameClientStartHookWellFormed<ConformingGame, StartSimulatable>,
+	"StdGameClientStartHook: the hook is optional and not one of StdGameInstanceHooks; a game without a startFromAuthority member "
+	"is well formed, and StdSessionHost::startClientsAtAuthority does not compile for it");
+static_assert(!StdGameClientStartHookWellFormed<ClientStartWithAMutableState, StartSimulatable>
+		&& !StdGameClientStartHookWellFormed<ClientStartThatReturnsBool, StartSimulatable>
+		&& !StdGameClientStartHookWellFormed<ClientStartPrivate, StartSimulatable>,
+	"StdGameClientStartHookWellFormed: a game member named startFromAuthority that the port cannot call as "
+	"startFromAuthority(simulatable, simId, const StateType&, authorityTick) -> void (a mutable state, another return type, or "
+	"private) is refused, because the port would silently never call it and a client would start where the prototype put it");
 } // namespace stdGameSelfCheck
 
 class StdAdmission
@@ -430,6 +496,14 @@ public:
 	using Idle         = ogsimnet::SimNetIdle<Endpoint>;
 	using EntityPolicy = ogsimhoststd::EntityPolicy;
 	using RenderSink   = RenderSinkT;
+	using StateType    = typename GameTraitsT::Simulatable::StateType;
+
+	struct ApprovedStart
+	{
+		StateType state;
+		uint32_t  authorityTick = 0u;
+		double    waitedSeconds = 0.0;
+	};
 
 	static constexpr ogsimhost::LinkOwnership kLinkOwnership = ogsimhost::LinkOwnership::Own;
 
@@ -455,6 +529,10 @@ public:
 			"beforeWorldBuild, afterSessionConfigured, afterBodiesCreated, afterRegistered, onUnregistered, presentAuthoritySlice "
 			"and spawnPositionOf with Unreal's parameters in Unreal's order, and a float kParkSnap (og-brawler-bevy task 4c); and "
 			"seatEntity, the seat's sim id and prototype (task 51b)");
+		static_assert(StdGameClientStartHookWellFormed<Game, typename GameTraitsT::Simulatable>,
+			"StdPort calls GameTraitsT::Game's optional startFromAuthority(simulatable, simId, const StateType&, authorityTick) -> "
+			"void on a client with the client start on (og-brawler-bevy task 76b): a member of that name with another shape would "
+			"never be called, and StdSessionHost::startClientsAtAuthority would not compile for the game");
 	}
 
 	StdPort(const StdPort&) = delete;
@@ -502,6 +580,18 @@ public:
 	{
 		m_game.onUnregistered(simId);
 		m_renderSink.forget(simId);
+		forgetClientStart(simId);
+	}
+
+	void enableClientStarts() { m_clientStartsAtAuthority = true; }
+	bool clientStartsAtAuthority() const { return m_clientStartsAtAuthority; }
+	void approveClientStart(uint32_t simId, ApprovedStart start) { m_approvedStarts.insert_or_assign(simId, std::move(start)); }
+	void forgetClientStart(uint32_t simId) { m_approvedStarts.erase(simId); }
+
+	template <typename F>
+	void sweepClientStarts(F&& isKnown)
+	{
+		std::erase_if(m_approvedStarts, [&isKnown](const auto& approval) { return !isKnown(approval.first); });
 	}
 
 	template <typename DriverT>
@@ -533,6 +623,25 @@ public:
 				"before the game sees the bodies. Was UESimulationSession::bodiesCreatedFor's DO_CHECK fold check");
 		});
 		m_game.afterBodiesCreated(simulatable, simId, isAuthority);
+		if constexpr (StdGameClientStartHook<Game, SimulatableT>)
+		{
+			if (!isAuthority && m_clientStartsAtAuthority)
+			{
+				const auto approval = m_approvedStarts.find(simId);
+				// ⛔G-02  docs/StdSessionHost-guards.md
+				OG_CHECK(approval != m_approvedStarts.end(),
+					"ogsimhoststd::StdPort::bodiesCreated: with the client start on, a client entity is added only by the gated "
+					"adoptRoster, which approves its start. Was an addEntity on a client (og-brawler-bevy's direct add of its own "
+					"brawler, before task 76d)");
+				// ⛔G-03  docs/StdSessionHost-guards.md
+				m_game.startFromAuthority(simulatable, simId, std::as_const(approval->second.state), approval->second.authorityTick);
+				char line[160];
+				std::snprintf(line, sizeof(line), "[SimHost.ClientStart] simId=%u authorityTick=%u waitedSeconds=%.3f", simId,
+					approval->second.authorityTick, approval->second.waitedSeconds);
+				logLine(line);
+				m_approvedStarts.erase(approval);
+			}
+		}
 	}
 
 	template <typename RuntimeT>
@@ -574,6 +683,8 @@ private:
 	RenderSink                                        m_renderSink;
 	InputMailboxes<typename GameTraitsT::PlayerInput> m_mailboxes;
 	void*                                             m_driver = nullptr;
+	std::map<uint32_t, ApprovedStart>                 m_approvedStarts;
+	bool                                              m_clientStartsAtAuthority = false;
 };
 
 struct ConnectionChange
@@ -589,6 +700,8 @@ struct ConnectionChange
 	ognet::ConnectionId connection = ognet::kInvalidConnection;
 };
 
+inline constexpr double kClientStartWaitWarnSeconds = 2.0;
+
 template <typename GameTraitsT, typename RenderSinkT = PoseTable>
 class StdSessionHost
 {
@@ -601,6 +714,7 @@ public:
 	using InputProvider = typename Core::InputProvider;
 	using Simulatable   = typename GameTraitsT::Simulatable;
 	using PlayerInput   = typename GameTraitsT::PlayerInput;
+	using StateType     = typename Simulatable::StateType;
 
 	template <ognet::DatagramBackend BackendT, typename... GameArgsT>
 	StdSessionHost(BackendT& backend, const ognet::EndpointConfig& config, GameArgsT&&... gameArgs)
@@ -640,6 +754,16 @@ public:
 	{
 		m_port.admission().attachDesk(nullptr);
 		return m_core.stopSession();
+	}
+
+	void startClientsAtAuthority()
+		requires StdGameClientStartHook<Game, Simulatable>
+	{
+		OG_CHECK(!isAuthority() && m_port.driver() == nullptr,
+			"ogsimhoststd::StdSessionHost::startClientsAtAuthority: a client, before startSession: the held copies begin at the "
+			"attach that startSession makes");
+		m_port.lanes().editBindings().enableFirstStateHold();
+		m_port.enableClientStarts();
 	}
 
 	void postInput(uint32_t simId, const PlayerInput& input) { m_port.mailboxes().post(simId, input); }
@@ -758,18 +882,75 @@ public:
 	template <typename PrototypeF, typename ProviderF>
 	void adoptRoster(PrototypeF&& prototypeOf, ProviderF&& localProvider)
 	{
+		adoptRoster(std::forward<PrototypeF>(prototypeOf), std::forward<ProviderF>(localProvider),
+			[](uint32_t, const StateType&, uint32_t) { return true; });
+	}
+
+	template <typename PrototypeF, typename ProviderF, typename GateF>
+	void adoptRoster(PrototypeF&& prototypeOf, ProviderF&& localProvider, GateF&& startGate)
+	{
+		if (!m_port.clientStartsAtAuthority())
+		{
+			forEachRosterEntry([&](const ogsimnet::RosterEntry& entry)
+			{
+				const uint32_t simId = entry.simId;
+				if (known(simId) || runtime().bindStep(simId, entry.isLocal()) != ogsimnet::BindStep::Ready)
+					return;
+				adoptEntry(entry, prototypeOf, localProvider);
+			});
+			return;
+		}
+		const double now = monotonicSeconds();
+		std::vector<uint32_t> listed;
 		forEachRosterEntry([&](const ogsimnet::RosterEntry& entry)
 		{
 			const uint32_t simId = entry.simId;
+			listed.push_back(simId);
 			if (known(simId) || runtime().bindStep(simId, entry.isLocal()) != ogsimnet::BindStep::Ready)
 				return;
-			addEntity(Entity{ simId, kInvalidSimConnection, entry.isLocal(), prototypeOf(simId),
-				entry.isLocal() ? InputProvider(localProvider(simId)) : InputProvider{}, entry.isLocal() ? entry.localIndex : uint8_t{ 0u } });
+			StartWait& wait = m_startWaits.try_emplace(simId, StartWait{ now, now }).first->second;
+			const auto held = m_port.lanes().bindings().heldFirstState(static_cast<uint8_t>(simId));
+			if (held.has_value())
+			{
+				StateType state{};
+				const uint32_t tick = held->readInto(state);
+				if (startGate(simId, std::as_const(state), tick))
+				{
+					m_port.approveClientStart(simId, typename Port::ApprovedStart{ std::move(state), tick, now - wait.since });
+					m_startWaits.erase(simId);
+					adoptEntry(entry, prototypeOf, localProvider);
+					return;
+				}
+			}
+			if (now - wait.lastWarned >= kClientStartWaitWarnSeconds)
+			{
+				char line[160];
+				std::snprintf(line, sizeof(line), "[Warning][SimHost.ClientStart] simId=%u waits to start: seconds=%.1f held=%d", simId,
+					now - wait.since, held.has_value() ? 1 : 0);
+				logLine(line);
+				wait.lastWarned = now;
+			}
 		});
+		std::erase_if(m_startWaits, [&listed](const auto& wait) { return std::find(listed.begin(), listed.end(), wait.first) == listed.end(); });
+		m_port.sweepClientStarts([this](uint32_t id) { return known(id); });
 	}
 
 private:
 	using SeatKey = std::pair<SimConnectionId, uint8_t>;
+
+	struct StartWait
+	{
+		double since = 0.0;
+		double lastWarned = 0.0;
+	};
+
+	template <typename PrototypeF, typename ProviderF>
+	void adoptEntry(const ogsimnet::RosterEntry& entry, PrototypeF& prototypeOf, ProviderF& localProvider)
+	{
+		const uint32_t simId = entry.simId;
+		addEntity(Entity{ simId, kInvalidSimConnection, entry.isLocal(), prototypeOf(simId),
+			entry.isLocal() ? InputProvider(localProvider(simId)) : InputProvider{}, entry.isLocal() ? entry.localIndex : uint8_t{ 0u } });
+	}
 
 	struct SeatHost
 	{
@@ -836,6 +1017,7 @@ private:
 	Port                             m_port;
 	Core                             m_core{ m_port };
 	std::map<SeatKey, uint32_t>      m_seats;
+	std::map<uint32_t, StartWait>    m_startWaits;
 };
 
 inline void logBackendLine(void*, ognet::LogLevel, const char* line)

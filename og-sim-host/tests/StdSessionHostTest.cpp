@@ -6,6 +6,7 @@
 #include "OGNet/Backend/BsdDatagramBackend.h"
 #include "OGSimHostStd/StdSessionHost.h"
 
+#include <algorithm>
 #include <atomic>
 #include <bit>
 #include <cmath>
@@ -364,6 +365,252 @@ constexpr std::uint32_t floatBits(float value)
 {
 	return std::bit_cast<std::uint32_t>(value);
 }
+
+struct StartCall
+{
+	std::uint32_t simId = 0u;
+	HsScriptPart  script;
+	std::uint32_t tick = 0u;
+};
+
+class ClientStartGame : public RecordingGame
+{
+public:
+	ClientStartGame(CallLog* log, std::vector<StartCall>* starts) : RecordingGame(log), m_calls(log), m_starts(starts) {}
+
+	void startFromAuthority(HsSim&, std::uint32_t simId, const HsState& state, std::uint32_t authorityTick)
+	{
+		m_calls->add("startFromAuthority(" + std::to_string(simId) + ")", simId);
+		m_starts->push_back(StartCall{ simId, state.get<HsScriptPart>(), authorityTick });
+	}
+
+private:
+	CallLog*                m_calls = nullptr;
+	std::vector<StartCall>* m_starts = nullptr;
+};
+
+struct ClientStartTraits : HsGameTraits
+{
+	using Game = ClientStartGame;
+};
+
+using ClientStartPeer = ogsimhoststd::StdSessionHost<ClientStartTraits>;
+
+template <typename HostT>
+concept CanStartClientsAtAuthority = requires(HostT& host) { host.startClientsAtAuthority(); };
+
+struct GateCall
+{
+	std::uint32_t   simId = 0u;
+	HsScriptPart    script;
+	std::uint32_t   tick = 0u;
+	std::uint32_t   frame = 0u;
+	double          seconds = 0.0;
+	std::thread::id thread;
+};
+
+inline std::vector<GateCall> gateCallsFor(const std::vector<GateCall>& calls, std::uint32_t simId)
+{
+	std::vector<GateCall> out;
+	for (const GateCall& call : calls)
+	{
+		if (call.simId == simId)
+			out.push_back(call);
+	}
+	return out;
+}
+
+inline std::string sequenceFor(const RecordedPeer& peer, std::uint32_t simId)
+{
+	std::string sequence;
+	for (const HookCall& call : peer.calls)
+	{
+		if (call.simId == simId && call.text.rfind(kPresentAuthoritySlice, 0) != 0)
+			sequence += (sequence.empty() ? "" : ", ") + call.text;
+	}
+	return sequence;
+}
+
+constexpr std::uint32_t kClientStartFramesAfterRegistration = 30u;
+constexpr std::size_t   kApprovingGateCall = 6u;
+constexpr double        kApprovingGateSleepSeconds = 0.1;
+constexpr double        kGateOpensAfterSeconds = 4.5;
+
+struct ClientStartRun
+{
+	std::optional<std::uint32_t> ownId;
+	RecordedPeer                 client;
+	std::vector<StartCall>       starts;
+	std::vector<GateCall>        gateCalls;
+	std::optional<std::uint32_t> firstKnownFrame;
+	std::optional<std::uint32_t> heldTickBeforeBodies;
+	bool                         registered = false;
+	std::vector<IntegrateRecord> authorityRecords;
+	std::vector<Line>            clientLines;
+};
+
+inline void serveUntilStopped(UdpNet& net, PeerLog& log, IntegrateLog& authorityLog, std::atomic<bool>& serverUp,
+	const std::atomic<bool>& stop)
+{
+	const ogsimhoststd::PeerScope scope(log.context);
+	Peer peer(net.backendFor(kServerHostIndex, ognet::Role::Server), endpointConfig(ognet::Role::Server, net.serverBindPort()));
+	peer.runtime().editStaticData().log = &authorityLog;
+	if (!peer.open(std::nullopt))
+		return;
+	net.serverOpened(kServerHostIndex);
+	peer.startSession(shippedNetcodeConfig(), arena());
+	serverUp.store(true);
+	frameUntil(peer, [&]
+	{
+		peer.admitConnections([](const ogsimhoststd::ConnectionChange&) {});
+		return stop.load();
+	});
+	peer.close();
+	peer.stopSession();
+}
+
+template <typename PeerT>
+bool joinAsClient(PeerT& peer, std::optional<std::uint32_t>& ownId)
+{
+	return frameUntil(peer, [&]
+	{
+		for (const ogsimnet::RosterEntry& entry : peer.lanes().client()->roster().entries())
+		{
+			if (entry.isLocal())
+				ownId = entry.simId;
+		}
+		return ownId.has_value() && peer.lanes().client()->heldClockSample().has_value();
+	});
+}
+
+enum class StepsAfterApproval : std::uint8_t
+{
+	None,
+	Once,
+};
+
+template <typename DecideF>
+ClientStartRun runClientStart(StepsAfterApproval stepsAfterApproval, DecideF&& decide)
+{
+	UdpNet net;
+	IntegrateLog authorityLog;
+	PeerLog serverLog, clientLog;
+	CallLog clientCalls;
+	std::atomic<bool> serverUp{ false };
+	std::atomic<bool> stop{ false };
+	ClientStartRun run;
+
+	std::thread server([&] { serveUntilStopped(net, serverLog, authorityLog, serverUp, stop); });
+	REQUIRE(waitFor(serverUp));
+	std::this_thread::sleep_for(std::chrono::duration<double>(kAuthorityWarmupSeconds));
+	std::thread client([&]
+	{
+		run.client.frameThread = std::this_thread::get_id();
+		const ogsimhoststd::PeerScope scope(clientLog.context);
+		ClientStartPeer peer(net.backendFor(10u, ognet::Role::Client), endpointConfig(ognet::Role::Client), &clientCalls, &run.starts);
+		peer.startClientsAtAuthority();
+		if (!peer.open(net.serverAddress()))
+		{
+			stop.store(true);
+			return;
+		}
+		if (joinAsClient(peer, run.ownId))
+		{
+			peer.startSession(shippedNetcodeConfig(), arena());
+			std::uint32_t frame = 0u;
+			const auto startGate = [&](std::uint32_t simId, const HsState& state, std::uint32_t tick)
+			{
+				run.gateCalls.push_back(GateCall{ simId, state.get<HsScriptPart>(), tick, frame, ogsimhoststd::monotonicSeconds(),
+					std::this_thread::get_id() });
+				return decide(gateCallsFor(run.gateCalls, simId));
+			};
+			const auto mailbox = [&peer](std::uint32_t simId) { return peer.mailboxProvider(simId); };
+			const double giveUp = ogsimhoststd::monotonicSeconds() + kGiveUpSeconds;
+			double last = ogsimhoststd::monotonicSeconds();
+			std::uint32_t framesAfterRegistration = 0u;
+			while (framesAfterRegistration < kClientStartFramesAfterRegistration && ogsimhoststd::monotonicSeconds() < giveUp)
+			{
+				++frame;
+				std::this_thread::sleep_for(std::chrono::duration<double>(kFrameSeconds));
+				const double now = ogsimhoststd::monotonicSeconds();
+				peer.frame(now - last);
+				last = now;
+				peer.adoptRoster(&prototypeOf, mailbox, startGate);
+				if (!run.firstKnownFrame.has_value() && peer.known(*run.ownId))
+				{
+					run.firstKnownFrame = frame;
+					if (stepsAfterApproval == StepsAfterApproval::Once)
+					{
+						const double stepsAt = ogsimhoststd::monotonicSeconds();
+						peer.driver()->startFrame(stepsAt - last);
+						peer.driver()->endFrame(nullptr, 1);
+						last = stepsAt;
+						HsState held{};
+						if (const auto copy = peer.lanes().bindings().heldFirstState(static_cast<std::uint8_t>(*run.ownId)))
+							run.heldTickBeforeBodies = copy->readInto(held);
+					}
+				}
+				run.registered = run.registered || peer.registered(*run.ownId);
+				framesAfterRegistration += run.registered ? 1u : 0u;
+			}
+		}
+		stop.store(true);
+		peer.close();
+		peer.stopSession();
+	});
+	client.join();
+	server.join();
+	run.client.calls = clientCalls.calls();
+	run.authorityRecords = authorityLog.records();
+	run.clientLines = clientLog.lines();
+	return run;
+}
+
+struct AuthorityPrefix
+{
+	std::size_t   records = 0u;
+	std::int32_t  inputSum = 0;
+	std::uint32_t tickOfLast = 0u;
+	bool          longEnough = false;
+};
+
+inline AuthorityPrefix authorityPrefix(const std::vector<IntegrateRecord>& records, std::uint32_t simId, std::uint32_t integrations)
+{
+	std::vector<IntegrateRecord> own;
+	for (const IntegrateRecord& record : records)
+	{
+		if (record.id == simId)
+			own.push_back(record);
+	}
+	std::sort(own.begin(), own.end(), [](const IntegrateRecord& a, const IntegrateRecord& b) { return a.tick < b.tick; });
+	AuthorityPrefix prefix;
+	prefix.records = own.size();
+	prefix.longEnough = integrations >= 1u && integrations <= own.size();
+	for (std::size_t index = 0u; index < integrations && index < own.size(); ++index)
+		prefix.inputSum += own[index].input;
+	if (prefix.longEnough)
+		prefix.tickOfLast = own[integrations - 1u].tick;
+	return prefix;
+}
+
+inline std::vector<std::string> linesWithText(const std::vector<Line>& lines, std::string_view needle)
+{
+	std::vector<std::string> out;
+	for (const Line& line : lines)
+	{
+		if (line.text.find(needle) != std::string::npos)
+			out.push_back(line.text);
+	}
+	return out;
+}
+
+inline std::optional<double> numberAfter(const std::string& text, std::string_view key)
+{
+	const std::size_t at = text.find(key);
+	if (at == std::string::npos)
+		return std::nullopt;
+	return std::strtod(text.c_str() + at + key.size(), nullptr);
+}
 } // namespace stdSessionHostTest
 
 using namespace stdSessionHostTest;
@@ -694,6 +941,99 @@ TEST_CASE("StdSessionHost.OpenOnAPortInUseReturnsFalseWithoutAnAbort", "[Session
 	first.close();
 }
 
+TEST_CASE("StdSessionHost.AClientWithTheSwitchStartsEachCharacterFromTheStateItsGateApproved", "[Session][StdSessionHost]")
+{
+	const ClientStartRun run = runClientStart(StepsAfterApproval::Once, [](const std::vector<GateCall>& callsForId)
+	{
+		if (callsForId.size() < kApprovingGateCall)
+			return false;
+		if (callsForId.size() == kApprovingGateCall)
+			std::this_thread::sleep_for(std::chrono::duration<double>(kApprovingGateSleepSeconds));
+		return true;
+	});
+	REQUIRE(run.ownId.has_value());
+	const std::uint32_t own = *run.ownId;
+	const std::string id = std::to_string(own);
+	const std::vector<GateCall> gate = gateCallsFor(run.gateCalls, own);
+	std::map<std::uint32_t, std::uint32_t> startsPerId;
+	for (const StartCall& start : run.starts)
+		++startsPerId[start.simId];
+	std::uint32_t gateCallsOffTheFrameThread = 0u;
+	for (const GateCall& call : run.gateCalls)
+		gateCallsOffTheFrameThread += call.thread != run.client.frameThread ? 1u : 0u;
+	std::string gateTicks;
+	for (const GateCall& call : gate)
+		gateTicks += " " + std::to_string(call.tick) + "@f" + std::to_string(call.frame);
+	INFO("the gate's calls (tick@frame):" << gateTicks);
+	INFO("client " << id << ": " << sequenceOf(run.client) << "; gate calls " << gate.size() << ", startFromAuthority calls "
+		<< run.starts.size() << ", first known in frame " << (run.firstKnownFrame.has_value() ? std::to_string(*run.firstKnownFrame) : "none"));
+	CHECK(run.registered);
+	CHECK(sequenceFor(run.client, own) == "afterBodiesCreated(" + id + ", 0), startFromAuthority(" + id + "), afterRegistered(" + id
+		+ ", 0), onUnregistered(" + id + ")");
+	CHECK(startsPerId.size() == 1u);
+	CHECK(startsPerId[own] == 1u);
+	CHECK(callsOffTheFrameThread(run.client) == 0u);
+	CHECK(gateCallsOffTheFrameThread == 0u);
+	REQUIRE(gate.size() >= kApprovingGateCall);
+	REQUIRE(run.starts.size() == 1u);
+	CHECK(gate.size() == kApprovingGateCall);
+	const GateCall& approved = gate[kApprovingGateCall - 1u];
+	const StartCall& start = run.starts.front();
+	INFO("the gate's approving call: tick " << approved.tick << ", integrations " << approved.script.integrations << ", inputSum "
+		<< approved.script.inputSum << ", frame " << approved.frame << "; the hook: tick " << start.tick << ", integrations "
+		<< start.script.integrations << ", inputSum " << start.script.inputSum);
+	INFO("the newest held copy after the approval's extra steps, before bodiesCreated: tick "
+		<< (run.heldTickBeforeBodies.has_value() ? std::to_string(*run.heldTickBeforeBodies) : "none"));
+	REQUIRE(run.heldTickBeforeBodies.has_value());
+	CHECK(*run.heldTickBeforeBodies > approved.tick);
+	CHECK(start.tick == approved.tick);
+	CHECK(start.script.lastInput == approved.script.lastInput);
+	CHECK(start.script.inputSum == approved.script.inputSum);
+	CHECK(start.script.integrations == approved.script.integrations);
+	const AuthorityPrefix prefix = authorityPrefix(run.authorityRecords, own, start.script.integrations);
+	INFO("the authority integrated id " << id << " " << prefix.records << " times; the first " << start.script.integrations
+		<< " records sum to " << prefix.inputSum << ", the last of them at tick " << prefix.tickOfLast);
+	CHECK(prefix.longEnough);
+	CHECK(prefix.inputSum == start.script.inputSum);
+	CHECK(prefix.tickOfLast + 1u >= start.tick);
+	CHECK(start.tick + 1u >= prefix.tickOfLast);
+	REQUIRE(run.firstKnownFrame.has_value());
+	CHECK(*run.firstKnownFrame == approved.frame);
+	CHECK(linesWithText(run.clientLines, "[SimHost.ClientStart] simId=" + id + " authorityTick=").size() == 1u);
+}
+
+TEST_CASE("StdSessionHost.AClientWaitingToStartLogsEveryTwoSeconds", "[Session][StdSessionHost]")
+{
+	const ClientStartRun run = runClientStart(StepsAfterApproval::None, [](const std::vector<GateCall>& callsForId)
+	{
+		return callsForId.back().seconds - callsForId.front().seconds >= kGateOpensAfterSeconds;
+	});
+	REQUIRE(run.ownId.has_value());
+	const std::string id = std::to_string(*run.ownId);
+	const std::vector<std::string> waits = linesWithText(run.clientLines, "[Warning][SimHost.ClientStart] simId=" + id + " waits to start");
+	const std::vector<std::string> starts = linesWithText(run.clientLines, "[SimHost.ClientStart] simId=" + id + " authorityTick=");
+	std::string text;
+	for (const std::string& line : waits)
+		text += "\n  " + line;
+	for (const std::string& line : starts)
+		text += "\n  " + line;
+	INFO("client " << id << ", registered " << run.registered << ", gate calls " << run.gateCalls.size() << ":" << text);
+	CHECK(run.registered);
+	REQUIRE(waits.size() == 2u);
+	CHECK(numberAfter(waits[0], "seconds=").value_or(0.0) >= 2.0);
+	CHECK(numberAfter(waits[1], "seconds=").value_or(0.0) >= 4.0);
+	CHECK(numberAfter(waits[0], "held=").value_or(0.0) == 1.0);
+	CHECK(numberAfter(waits[1], "held=").value_or(0.0) == 1.0);
+	REQUIRE(starts.size() == 1u);
+	CHECK(numberAfter(starts[0], "waitedSeconds=").value_or(0.0) >= kGateOpensAfterSeconds);
+}
+
+TEST_CASE("StdSessionHost.TheClientStartSwitchNeedsTheGameHook", "[Session][StdSessionHost]")
+{
+	STATIC_REQUIRE(!CanStartClientsAtAuthority<ogsimhoststd::StdSessionHost<HsGameTraits>>);
+	STATIC_REQUIRE(CanStartClientsAtAuthority<ClientStartPeer>);
+}
+
 TEST_CASE("StdSessionHost.StartFrameFromASecondThreadTripsTheThreadCheckOverUdp", "[.][StdSessionHostDeath]")
 {
 	PeerLog log;
@@ -724,5 +1064,41 @@ TEST_CASE("StdSessionHost.AServiceNetOpOffOgNetsIoThreadTripsTheExactRowOverUdp"
 	std::thread stray([&] { tickHost.threads().checkOp(ogsession::SessionOp::ServiceNet); });
 	stray.join();
 	FAIL("a prediction ServiceNet op on a thread that is not og-net's I/O thread did NOT fire the exact row's check");
+}
+
+TEST_CASE("StdSessionHost.AClientEntityAddedOutsideTheGatedAdoptionTripsTheStartCheck", "[.][StdSessionHostDeath]")
+{
+	UdpNet net;
+	IntegrateLog authorityLog;
+	PeerLog serverLog, clientLog;
+	CallLog clientCalls;
+	std::vector<StartCall> starts;
+	std::atomic<bool> serverUp{ false };
+	std::atomic<bool> stop{ false };
+	std::optional<std::uint32_t> ownId;
+	bool registered = false;
+
+	std::thread server([&] { serveUntilStopped(net, serverLog, authorityLog, serverUp, stop); });
+	REQUIRE(waitFor(serverUp));
+	std::this_thread::sleep_for(std::chrono::duration<double>(kAuthorityWarmupSeconds));
+	std::thread client([&]
+	{
+		const ogsimhoststd::PeerScope scope(clientLog.context);
+		ClientStartPeer peer(net.backendFor(10u, ognet::Role::Client), endpointConfig(ognet::Role::Client), &clientCalls, &starts);
+		peer.startClientsAtAuthority();
+		if (peer.open(net.serverAddress()) && joinAsClient(peer, ownId))
+		{
+			peer.startSession(shippedNetcodeConfig(), arena());
+			peer.addEntity(ClientStartPeer::Entity{ *ownId, kInvalidSimConnection, true, prototypeOf(*ownId), peer.mailboxProvider(*ownId) });
+			registered = frameUntil(peer, [&] { return peer.registered(*ownId); });
+		}
+		stop.store(true);
+		peer.close();
+		peer.stopSession();
+	});
+	client.join();
+	server.join();
+	FAIL("an addEntity on a client with the client start on did NOT fire StdPort::bodiesCreated's start check: registered "
+		<< registered << ", startFromAuthority calls " << starts.size());
 }
 #endif
