@@ -179,6 +179,28 @@ the consequence of ignoring it.
 
 ---
 
+## G-15 — the stored-correction hook runs after the stale filter and the store, through the const accessor
+
+- **Site:** the `m_host.onCorrectionStored(message.simId, std::as_const(*target).getSyncedCorrectionStateBuffer());` in
+  `onCorrection`, inside its `if constexpr (SimNetCorrectionStoredHook<HostT>)`.
+- **Prohibition:** do not call the channel's mutable `getSyncedCorrectionStateBuffer()` here (do not drop the
+  `std::as_const`), and do not move the call above `storeCorrection` and its `correctionsStored` count, the stale filter
+  (G-02), the arrival channel or the version checks (G-01).
+- **Consequence:** the mutable accessor marks the channel dirty (`SimNetChannel-guards.md` G-01), the flag a publishing
+  server's flush reads. The call runs for every stored correction on every client whose host has the hook, whether or not
+  the host's hold is enabled; Unreal's client host is og-sim-net's `SimNetLinkClientHost`, which has it. So every Unreal
+  client channel would turn dirty, where today it never does. Above the store, the host is handed the channel's previous
+  buffer instead of the one just stored; above the stale filter, the arrival channel or the version checks, it is also
+  handed corrections the session drops (stale, duplicate, for a sim id with no channel, or after a version mismatch). The
+  link's held first state (`SimNetLink-rationale.md` §12) could then hold a state older than one already injected.
+- **What breaks if it moves:** `SimNetClient.AStoredCorrectionReachesTheHookAfterTheStaleFilterAndLeavesTheChannelClean`
+  fails: with the mutable accessor at `CHECK_FALSE( channel->isDirty() )`; moved above the stale filter at
+  `CHECK( s.host.storedCorrections == Stored{{kSimA, 20u}} )` (both seen failing, og-brawler-bevy task 76a).
+
+Added by og-brawler-bevy task 76a.
+
+---
+
 ## §R Retired ids
 
 ### G-05 — RETIRED by og-input-latency task P5-1 (2026-11-17): moved to `SimNetChannel-guards.md` G-05

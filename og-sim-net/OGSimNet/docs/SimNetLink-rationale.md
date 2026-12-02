@@ -154,6 +154,7 @@ delivery, unregistering and clock-sample hooks). It was the engine-free half of 
 | `stampClientReceived` | the attached session | yes |
 | `noteDelivered` | the endpoint's `noteDelivered(lane, recv, now)`, now from the services' `nowSeconds` | no |
 | `onLocalPlayerRefused` | the host's own refusal queue, for `takeLocalPlayerRefusals` (§11) | no |
+| `onCorrectionStored` | the bindings' `holdFirstState` (§12) | yes |
 
 - **Unattached, `serverRttSeconds` reads nothing.** It is only called right before `onTimingInfo`, which drops with no session; a
   warm-up read in the join window would spend the services' one-shot warning on a reading nobody uses.
@@ -186,6 +187,8 @@ them on the frame thread (its verdicts, its registrations, its detach).
   skipped rather than made through an empty function.
 - `SimNetBindings` itself stays single-threaded by contract (`SimNetBindings-rationale.md`); the lock is the link's because the
   threads are.
+- **With the first-state hold enabled** (§12) the step thread also takes the lock once per stored correction, and the frame
+  thread takes it for each `heldFirstState`.
 
 ## §9 The ports: services, session hooks, log routing
 
@@ -260,6 +263,18 @@ link's frame doors on the test thread; an attached session's steps drain on a ne
   none; with events on, the server's events are `Attached` then `LeaveRequested(2)`, and the `NotSeated` the server's host sends
   reaches the link's queue once; the queue keeps the newest 16 of 20 refusals and counts 4 dropped; `forEachEntry` on three
   entries (one local) lists all three with their local indices, from one lock hold, calling out with the lock released.
+- **The held first state** (§12; `SimNetFirstStateHoldTest.cpp`, `[NetTransport][SimNetFirstStateHold]`, og-brawler-bevy
+  task 76a), on the bindings alone:
+  - with the hold on, corrections at 10 and 18 for a listed id leave 18 held; after the registration nothing is held and a
+    correction at 26 is not held; after the unregister nothing is held until a correction at 34; after the Remove nothing;
+    a correction for an unlisted id is never held, not even once that id is added;
+  - over a counting lock, with the hold off, a scripted roster-and-correction sequence holds nothing and `holdFirstState`
+    takes the lock 0 times (8 times with it on); with it on and off, every verdict equals a pure `SimNetBindings`' at every
+    step;
+  - an attach clears a held copy: a `SimNetLinkClientHost` over the bindings holds a correction while a session is attached,
+    holds nothing while detached, and after a reattach's seed from a mirror that still lists the id holds nothing until a new
+    correction;
+  - the hidden death case `SimNetFirstStateHold.Death.EnablingTheHoldOnASeededTableFiresTheCheck` (`[.][OGSimDeath]`).
 
 ## §11 Local players: the request, the refusals and the roster listing (og-brawler-bevy task 50)
 
@@ -282,3 +297,47 @@ The client half of local co-op's wire (the local co-op design's §6.2; the serve
   `SimNetLocalPlayerRefusedHook<ClientHost>`; without it the session would count every refusal dropped, and a join the server
   refused would look pending forever.
 - **The roster listing** is `LockedSimNetBindings::forEachEntry` (§8).
+
+## §12 The held first state (og-brawler-bevy task 76a)
+
+A client that starts a new character at the authority's position (the terrain-spawn design, og-brawler-bevy task 76) needs
+the authority's state for a character it has not registered yet. The correction the client already receives carries it: the
+authority's full synced state and its tick. So the bindings can keep, for the frame thread, the newest correction of each
+character the roster lists and the client has not registered. It is a switch, off by default.
+- **What is held.** `std::map<uint8_t, CorrectionStateBuffer>`, one buffer per sim id: the bytes the client session stored,
+  as its stored-correction hook hands them over (`SimNetClient-rationale.md` §21). A host decodes one with
+  `CorrectionStateBuffer::readInto`, whose return value is the authority's tick.
+- **The doors.**
+  - `enableFirstStateHold()`, at start-up, before the session's attach: it `OG_CHECK`s, under the lock, that the bindings
+    list no roster entry, then sets an atomic with release. The entries are counted through the pure table's `forEachEntry`:
+    `LockedSimNetBindings::forEachEntry` takes the lock itself and would deadlock on a non-recursive lock. The seed at the
+    attach is the first thing that fills the table (§5), so the check means "before the attach".
+  - `firstStateHoldEnabled()` reads the atomic with acquire.
+  - `holdFirstState(simId, buffer)`, called by the link host's `onCorrectionStored` (§7) only while a session is attached,
+    so on the step's thread (§6). With the hold off it returns before it takes the lock. Otherwise, under the lock, it
+    assigns the buffer for a listed, unregistered id and erases the id's copy for any other (G-06).
+  - `heldFirstState(simId)`, the frame thread's read: a copy, or nothing when the id is not listed, is registered, or has
+    no copy.
+- **The lifetime.** The newest copy wins: each stored correction replaces the last, and the client session's stale filter
+  has already dropped older ones. An id's copy goes when the id is registered (hidden at once, erased at its next
+  correction), at `markUnregistered` and at the Remove (`onRosterRemoved`), each after the table's own call; so a copy taken
+  before a registration never reappears after the unregister. `seedFrom` clears every copy (G-07), so every attach starts
+  with none; clearing is safe there because `seedFrom` already requires that nothing is registered
+  (`SimNetBindings-rationale.md`).
+- **The lock.** With the hold on, `holdFirstState` takes the bindings' lock for every stored correction of every id, the
+  registered ones included, because "registered" is read from the table. That is new step-thread contention with the frame
+  thread's `verdict`, `markRegisteredIfReady`, `forEachEntry` and `heldFirstState`. Each hold is one table read, or one
+  table read and a 384 B copy (`CorrectionStateBuffer::kBufferBytes`). Nothing measures it yet.
+- **What is untouched, and why.** `SimNetBindings`, the pure table, is unchanged: the copies would need a defaulted
+  `operator==` on `CorrectionStateBuffer`, which has none, and the table's tests stay as they are. `verdict`,
+  `markRegisteredIfReady`, `markRegistered`, `isRegistered` and `forEachEntry` are unchanged: the hold never holds back a
+  registration. A host that starts characters from their held state decides itself when to register one, from
+  `heldFirstState` (og-sim-host's gated roster adoption, og-brawler-bevy task 76b). A verdict that answered `Wait` while
+  no copy was held was drafted and dropped; §10's counting-lock case catches it.
+- **Compile-time.** The link's constructor `static_assert`s that its client host has the hook
+  (`SimNetCorrectionStoredHook<ClientHost>`): a host without it would compile, since the hook is optional for the client
+  session, and the held map would stay empty.
+- **Unreal never enables it.** Unreal's client host is this link's `SimNetLinkClientHost` (`UESimNetLanes-rationale.md`), so
+  the hook runs on every stored correction there: a check for an attached session and, with one attached, one acquire load,
+  after the client session's const read of the buffer (the channel stays clean); plus an erase from an empty map at a
+  Remove, an unregister or a seed.

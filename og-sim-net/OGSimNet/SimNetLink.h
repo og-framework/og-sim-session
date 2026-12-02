@@ -12,6 +12,7 @@
 #include "OGSimNet/SimNetRoster.h"
 #include "OGSimNet/SimNetTransport.h"
 #include "OGSimulation/Network/SimEnvelope.h"
+#include "OGSimulation/Network/SimPayloadBuffers.h"
 #include "OGSimulation/Network/SimTransport.h"
 #include "OGSimulation/OGAssert.h"
 #include "OGSimulation/PCTimeManagement/NetworkTimeEstimator.h"
@@ -24,6 +25,7 @@
 #include <cstdio>
 #include <cstring>
 #include <functional>
+#include <map>
 #include <mutex>
 #include <optional>
 #include <span>
@@ -130,13 +132,17 @@ public:
 	bool onRosterRemoved(uint8_t simId)
 	{
 		const std::scoped_lock lock(m_lock);
-		return m_bindings.onRosterRemoved(simId);
+		const bool wasRegistered = m_bindings.onRosterRemoved(simId);
+		m_held.erase(simId);
+		return wasRegistered;
 	}
 
 	void seedFrom(const RosterMirror& mirror)
 	{
 		const std::scoped_lock lock(m_lock);
 		m_bindings.seedFrom(mirror);
+		// ⛔G-07  docs/SimNetLink-guards.md
+		m_held.clear();
 	}
 
 	BindVerdict verdict(uint8_t simId, bool engineSaysLocal) const
@@ -163,7 +169,9 @@ public:
 	bool markUnregistered(uint8_t simId)
 	{
 		const std::scoped_lock lock(m_lock);
-		return m_bindings.markUnregistered(simId);
+		const bool wasRegistered = m_bindings.markUnregistered(simId);
+		m_held.erase(simId);
+		return wasRegistered;
 	}
 
 	bool isRegistered(uint8_t simId) const
@@ -186,9 +194,49 @@ public:
 			fn(std::as_const(entries[index]));
 	}
 
+	void enableFirstStateHold()
+	{
+		const std::scoped_lock lock(m_lock);
+		size_t entries = 0u;
+		m_bindings.forEachEntry([&entries](const RosterEntry&) { ++entries; });
+		OG_CHECK(entries == 0u,
+			"LockedSimNetBindings::enableFirstStateHold: a start-up setting; the attach seeds the table. Enable it before the "
+			"session's attach, while the bindings list no roster entry");
+		m_holdFirstState.store(true, std::memory_order_release);
+	}
+
+	bool firstStateHoldEnabled() const { return m_holdFirstState.load(std::memory_order_acquire); }
+
+	void holdFirstState(uint8_t simId, const CorrectionStateBuffer& buffer)
+	{
+		if (!firstStateHoldEnabled())
+			return;
+		const std::scoped_lock lock(m_lock);
+		// ⛔G-06  docs/SimNetLink-guards.md
+		if (m_bindings.verdict(simId, false).step == BindStep::Wait || m_bindings.isRegistered(simId))
+		{
+			m_held.erase(simId);
+			return;
+		}
+		m_held[simId] = buffer;
+	}
+
+	std::optional<CorrectionStateBuffer> heldFirstState(uint8_t simId) const
+	{
+		const std::scoped_lock lock(m_lock);
+		if (m_bindings.verdict(simId, false).step == BindStep::Wait || m_bindings.isRegistered(simId))
+			return std::nullopt;
+		const auto held = m_held.find(simId);
+		if (held == m_held.end())
+			return std::nullopt;
+		return held->second;
+	}
+
 private:
 	mutable LockT m_lock;
 	SimNetBindings m_bindings;
+	std::atomic<bool> m_holdFirstState{false};
+	std::map<uint8_t, CorrectionStateBuffer> m_held;
 };
 
 class SimNetLinkSessionRef
@@ -331,6 +379,13 @@ public:
 			m_session.stampClientReceived(stream, simId, tick, recvSeconds);
 	}
 
+	void onCorrectionStored(uint8_t simId, const CorrectionStateBuffer& buffer)
+	{
+		if (!m_session)
+			return;
+		m_bindings.holdFirstState(simId, buffer);
+	}
+
 	void noteDelivered(SimLane lane, double recvSeconds) { noteSimLaneDelivered(m_endpoint, lane, recvSeconds, m_services.nowSeconds()); }
 
 	void onLocalPlayerRefused(LocalPlayerOp op, uint8_t localIndex, LocalPlayerRefusal reason)
@@ -407,6 +462,11 @@ public:
 			"SimNetLinkClientHost has onLocalPlayerRefused(LocalPlayerOp, uint8_t, LocalPlayerRefusal), so the client session hands "
 			"it every refusal the server sends and the frame thread takes them with takeLocalPlayerRefusals. Without the hook the "
 			"session would count every refusal dropped and a join the server refused would look pending forever");
+		static_assert(SimNetCorrectionStoredHook<ClientHost>,
+			"SimNetLinkClientHost has onCorrectionStored(uint8_t, const CorrectionStateBuffer&), so the client session hands it "
+			"every stored correction and the bindings hold the first state of each listed, unregistered id once the hold is "
+			"enabled. Without the hook the session would store corrections without telling the host, and heldFirstState would "
+			"stay empty forever");
 	}
 
 	SimNetLink(const SimNetLink&) = delete;

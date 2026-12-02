@@ -194,6 +194,10 @@ public:
 		"SimNetClient: the host's onLocalPlayerRefused member, if it has one, must be callable as onLocalPlayerRefused(LocalPlayerOp, "
 		"uint8_t localIndex, LocalPlayerRefusal) -> void; any other shape would never be called, and every refusal would be "
 		"counted dropped");
+	static_assert(SimNetCorrectionStoredHookWellFormed<HostT>,
+		"SimNetClient: the host's onCorrectionStored member, if it has one, must be callable as onCorrectionStored(uint8_t simId, "
+		"const CorrectionStateBuffer&) -> void; any other shape would never be called, and no stored correction would reach the "
+		"host's held first state");
 
 	SimNetClient(HostT& host, TransportT& transport)
 		: m_host(host)
@@ -606,6 +610,11 @@ private:
 			return;
 		}
 		++m_stats.correctionsStored;
+		if constexpr (SimNetCorrectionStoredHook<HostT>)
+		{
+			// ⛔G-15  docs/SimNetClient-guards.md
+			m_host.onCorrectionStored(message.simId, std::as_const(*target).getSyncedCorrectionStateBuffer());
+		}
 	}
 
 	void onClock(uint32_t tick)

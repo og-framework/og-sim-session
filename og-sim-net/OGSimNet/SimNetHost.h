@@ -8,6 +8,7 @@
 #include <cstdint>
 
 struct SimClockRttSample;
+class CorrectionStateBuffer;
 
 namespace ogsimnet
 {
@@ -142,6 +143,31 @@ concept SimNetHostHasNoLocalPlayerRefusedMember = requires { &simNetHostMemberNa
 template <class H>
 concept SimNetLocalPlayerRefusedHookWellFormed = SimNetLocalPlayerRefusedHook<H> || SimNetHostHasNoLocalPlayerRefusedMember<H>;
 
+template <class H>
+concept SimNetCorrectionStoredHook = requires(H& host, uint8_t simId, const CorrectionStateBuffer& buffer)
+{
+	{ host.onCorrectionStored(simId, buffer) } -> std::same_as<void>;
+};
+
+namespace simNetHostMemberNames
+{
+struct CorrectionStoredNames
+{
+	int onCorrectionStored;
+};
+
+template <class H>
+struct CorrectionStoredProbe : H, CorrectionStoredNames
+{
+};
+} // namespace simNetHostMemberNames
+
+template <class H>
+concept SimNetHostHasNoCorrectionStoredMember = requires { &simNetHostMemberNames::CorrectionStoredProbe<H>::onCorrectionStored; };
+
+template <class H>
+concept SimNetCorrectionStoredHookWellFormed = SimNetCorrectionStoredHook<H> || SimNetHostHasNoCorrectionStoredMember<H>;
+
 namespace simNetHostSelfCheck
 {
 struct ReferenceServerHost
@@ -252,6 +278,27 @@ private:
 	void onLocalPlayerRefused(LocalPlayerOp op, uint8_t localIndex, LocalPlayerRefusal reason);
 };
 
+struct ReferenceCorrectionStoredClientHost : ReferenceClientHost
+{
+	void onCorrectionStored(uint8_t simId, const CorrectionStateBuffer& buffer);
+};
+
+struct HostWithACorrectionStoredHookTakingAMutableBuffer : ReferenceClientHost
+{
+	void onCorrectionStored(uint8_t simId, CorrectionStateBuffer& buffer);
+};
+
+struct HostWithACorrectionStoredHookThatReturnsBool : ReferenceClientHost
+{
+	bool onCorrectionStored(uint8_t simId, const CorrectionStateBuffer& buffer);
+};
+
+struct HostWithAPrivateCorrectionStoredHook : ReferenceClientHost
+{
+private:
+	void onCorrectionStored(uint8_t simId, const CorrectionStateBuffer& buffer);
+};
+
 static_assert(SimNetServerHost<ReferenceServerHost>, "SimNetServerHost self-check: the reference server host must satisfy the concept");
 static_assert(SimNetClientHost<ReferenceClientHost>, "SimNetClientHost self-check: the reference client host must satisfy the concept");
 static_assert(!SimNetServerHost<ReferenceClientHost> && !SimNetClientHost<ReferenceServerHost>,
@@ -314,5 +361,21 @@ static_assert(!SimNetLocalPlayerRefusedHookWellFormed<HostWithATwoArgumentLocalP
 	"onLocalPlayerRefused(LocalPlayerOp, uint8_t localIndex, LocalPlayerRefusal) -> void (another arity, another return type, "
 	"or private) is refused, because the session would silently never call it and the server's refusal would be counted "
 	"dropped");
+static_assert(SimNetClientHost<ReferenceCorrectionStoredClientHost> && SimNetCorrectionStoredHook<ReferenceCorrectionStoredClientHost>
+		&& SimNetCorrectionStoredHookWellFormed<ReferenceCorrectionStoredClientHost>
+		&& !SimNetHostHasNoCorrectionStoredMember<ReferenceCorrectionStoredClientHost>,
+	"SimNetCorrectionStoredHook self-check: a client host with onCorrectionStored(uint8_t, const CorrectionStateBuffer&) is still "
+	"a client host, has the hook, and the name probe sees it");
+static_assert(!SimNetCorrectionStoredHook<ReferenceClientHost> && SimNetCorrectionStoredHookWellFormed<ReferenceClientHost>
+		&& SimNetCorrectionStoredHookWellFormed<ReferenceServerHost>,
+	"SimNetCorrectionStoredHook: the hook is optional; a client host without an onCorrectionStored member is well formed, and "
+	"the client session stores each correction without telling the host");
+static_assert(!SimNetCorrectionStoredHookWellFormed<HostWithACorrectionStoredHookTakingAMutableBuffer>
+		&& !SimNetCorrectionStoredHookWellFormed<HostWithACorrectionStoredHookThatReturnsBool>
+		&& !SimNetCorrectionStoredHookWellFormed<HostWithAPrivateCorrectionStoredHook>,
+	"SimNetCorrectionStoredHookWellFormed: a host member named onCorrectionStored that the client session cannot call as "
+	"onCorrectionStored(uint8_t simId, const CorrectionStateBuffer&) -> void (a mutable buffer, another return type, or "
+	"private) is refused, because the session would silently never call it and no held first state would ever be taken. The "
+	"session hands the channel's buffer through its const accessor, so a host cannot mark the channel dirty");
 } // namespace simNetHostSelfCheck
 } // namespace ogsimnet
