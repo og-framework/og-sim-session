@@ -20,7 +20,9 @@
 #include "SessionTestKit.h"
 #include "TickDriver/TickDriverFakes.h"
 
+#include <algorithm>
 #include <atomic>
+#include <chrono>
 #include <cstdint>
 #include <functional>
 #include <memory>
@@ -74,6 +76,7 @@ private:
 inline Recorder g_recorder;
 inline std::atomic<bool> g_runnerJoined{ false };
 inline std::atomic<bool> g_serverDestroyedBeforeJoin{ false };
+inline std::atomic<uint32_t> g_localPlayerTakes{ 0u };
 
 std::string tagOf(const char* line)
 {
@@ -472,6 +475,12 @@ struct RtServer
 	void unregisterCharacter(uint8_t, ogsimnet::RosterRemoveReason, AppliedT) {}
 
 	size_t drain() { return 0u; }
+	void enableLocalPlayerEvents() { g_recorder.add("server.enableLocalPlayerEvents"); }
+
+	template <typename Fn>
+	void takeLocalPlayerEvents(Fn&&) { g_localPlayerTakes.fetch_add(1u); }
+
+	void sendLocalPlayerRefusal(SimConnectionId, ogsimnet::LocalPlayerOp, uint8_t, ogsimnet::LocalPlayerRefusal) {}
 	void releaseForStep(int32_t, int32_t, std::optional<double>) {}
 	const std::vector<SimConnectionId>& attachedConnections() const { return m_attached; }
 	void publishClock(uint32_t) {}
@@ -786,6 +795,69 @@ std::vector<std::string> stepsCollapsed(const std::vector<std::string>& events)
 } // namespace sessionRuntimeStartStopTest
 
 using namespace sessionRuntimeStartStopTest;
+
+TEST_CASE("SessionRuntime.OnlyAnAuthorityStartedWithLocalPlayersBuildsTheDeskAndTurnsTheServersEventsOn", "[Session][SessionRuntime]")
+{
+	const auto countOf = [](const std::vector<std::string>& events, const char* event)
+	{
+		return std::count(events.begin(), events.end(), std::string(event));
+	};
+	const ogsession::LocalPlayerAdmissionConfig coop{ 4u, 8u, true };
+
+	SECTION("an authority without the config: no desk, the events stay off, the runner never takes them")
+	{
+		Rig rig(true);
+		g_localPlayerTakes.store(0u);
+		rig.runtime->start(rig.startOf(true), rig.config, &rig.link);
+		CHECK(rig.runtime->authorityPlayers() == nullptr);
+		CHECK(countOf(g_recorder.events(), "server.enableLocalPlayerEvents") == 0);
+		CHECK(rig.runtime->stop());
+		CHECK(g_localPlayerTakes.load() == 0u);
+	}
+
+	SECTION("an authority with the config: the desk has it, the events are on before the runner starts, the runner takes them")
+	{
+		Rig rig(true);
+		g_localPlayerTakes.store(0u);
+		ogsession::SessionStart start = rig.startOf(true);
+		start.localPlayers = coop;
+		rig.runtime->start(std::move(start), rig.config, &rig.link);
+		ogsession::SessionAuthorityPlayers* const desk = rig.runtime->authorityPlayers();
+		CHECK(desk != nullptr);
+		if (desk != nullptr)
+		{
+			CHECK(desk->config().maxPerConnection == 4u);
+			CHECK(desk->config().maxTotal == 8u);
+			CHECK(desk->config().seatPrimaryOnAttach);
+			CHECK(desk->seatsFree() == 8u);
+		}
+
+		const std::vector<std::string> events = g_recorder.events();
+		CHECK(countOf(events, "server.enableLocalPlayerEvents") == 1);
+		const auto enabled = std::find(events.begin(), events.end(), std::string("server.enableLocalPlayerEvents"));
+		const auto bound = std::find(events.begin(), events.end(), std::string("server.bindLifecycle"));
+		const auto released = std::find(events.begin(), events.end(), std::string("runner.releaseStart"));
+		CHECK(bound < enabled);
+		CHECK(enabled < released);
+
+		const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(10);
+		while (g_localPlayerTakes.load() == 0u && std::chrono::steady_clock::now() < deadline)
+			std::this_thread::yield();
+		CHECK(g_localPlayerTakes.load() > 0u);
+		CHECK(rig.runtime->stop());
+	}
+
+	SECTION("a client with the config: no desk, no events")
+	{
+		Rig rig(false);
+		ogsession::SessionStart start = rig.startOf(false);
+		start.localPlayers = coop;
+		rig.runtime->start(std::move(start), rig.config, &rig.link);
+		CHECK(rig.runtime->authorityPlayers() == nullptr);
+		CHECK(countOf(g_recorder.events(), "server.enableLocalPlayerEvents") == 0);
+		CHECK(rig.runtime->stop());
+	}
+}
 
 TEST_CASE("SessionRuntime.TheAuthoritysStartAndStopRunInTheUnrealSessionsOrder", "[Session][SessionRuntime]")
 {

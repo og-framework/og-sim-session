@@ -209,6 +209,7 @@ struct TestPort
 	Server* server();
 	Idle*   idle();
 	void    runRunnerRequests();
+	void    exchangePlayerEvents(FakeServer&);
 	void    applyUnregisterRequests(FakeClient&);
 	void    publishPresentation();
 	double  nowSeconds() const { return 1.0; }
@@ -312,6 +313,7 @@ FakeLanes*  TestPort::lanes() const { return rig->role == ogsession::SessionRole
 FakeServer* TestPort::server() { return rig->hasServer ? &rig->server : nullptr; }
 FakeIdle*   TestPort::idle() { return rig->hasServer ? &rig->idle : nullptr; }
 void        TestPort::runRunnerRequests() { rig->events.push_back("port.runRunnerRequests"); }
+void        TestPort::exchangePlayerEvents(FakeServer&) { rig->events.push_back("port.exchangePlayerEvents"); }
 void        TestPort::applyUnregisterRequests(FakeClient&) { rig->events.push_back("port.applyUnregisterRequests"); }
 void        TestPort::publishPresentation() { rig->events.push_back("port.publishPresentation"); }
 void        TestPort::logRouted(const char* line) { rig->events.push_back(std::string("log ") + line); }
@@ -367,6 +369,7 @@ const std::vector<Expected> kAuthorityWake = {
 	{ "clock.noteAuthorityRateDoor",                        "H:56 -> N:27 beforePump_Owner, authority branch" },
 	{ "port.runRunnerRequests",                             "N:30-34 the runner requests, swapped out and run" },
 	{ "server.drain",                                       "N:36 m_simNetServer->drain()" },
+	{ "port.exchangePlayerEvents",                          "the local-player desk's exchange, after the drain (og-brawler-bevy task 51)" },
 	{ "host.frameProbe first=200 steps=2",                  "H:62 -> S:1160" },
 	{ "clock.noteAuthorityStepStart",                       "H:69 noteAuthorityStepTime_Step -> S:566" },
 	{ "clock.takeReleaseStepSeconds",                       "H:71 releaseDelayedInputsForStep -> N:42" },
@@ -472,8 +475,8 @@ TEST_CASE("SessionTickGame.AnAuthorityWakeWithTwoStepsCallsTheComponentsInTheUnr
 	rig.hasServer = true;
 	driveAuthorityWake(rig);
 	requireTheTranscription(rig.events, kAuthorityWake);
-	CHECK(rig.events.size() == 25u);
-	CHECK(distinctKinds(rig.events) == 18u);
+	CHECK(rig.events.size() == 26u);
+	CHECK(distinctKinds(rig.events) == 19u);
 }
 
 TEST_CASE("SessionTickGame.WithoutAServerTheAuthorityReleasesNothingAndIdlesUnavailable", "[Session][SessionTickGame]")

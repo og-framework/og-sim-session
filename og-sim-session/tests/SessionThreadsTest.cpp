@@ -59,9 +59,11 @@ constexpr std::array<ExpectedRow, kSessionOpCount> kExpected{ {
 	{ SessionOp::LatencyForget,           "LatencyForget",           SessionThread::Frame, SessionThread::Frame },
 	{ SessionOp::LatencyPostTickFlush,    "LatencyPostTickFlush",    SessionThread::Frame, SessionThread::Frame },
 	{ SessionOp::LatencyWindow,           "LatencyWindow",           SessionThread::Frame, SessionThread::Frame },
+	{ SessionOp::ExchangePlayerEvents,    "ExchangePlayerEvents",    std::nullopt,         SessionThread::Step },
+	{ SessionOp::PollPlayerEvents,        "PollPlayerEvents",        std::nullopt,         SessionThread::Frame },
 } };
 
-constexpr uint32_t kPredictionRowsWithoutAThread = 3u;
+constexpr uint32_t kPredictionRowsWithoutAThread = 5u;
 constexpr uint32_t kAuthorityRowsWithoutAThread  = 6u;
 
 using Allowed = std::array<bool, kSessionOpCount>;

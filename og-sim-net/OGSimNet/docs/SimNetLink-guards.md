@@ -118,6 +118,52 @@ Was `UESimNetHost-guards.md` G-04 (og-session-runtime task 28: the report's engi
 
 ---
 
+## G-06 — a copy is held only for a listed, unregistered id
+
+**Tag site:** `SimNetLink.h`, `LockedSimNetBindings::holdFirstState`, the line above
+`if (m_bindings.verdict(simId, false).step == BindStep::Wait || m_bindings.isRegistered(simId))`.
+
+**The prohibition.** Do not drop either half of the condition, do not assign the copy above it, and do not keep the id's
+copy in the branch (it erases it).
+
+**The consequence.** A copy is the state a client host may start a new character from (`SimNetLink-rationale.md` §12).
+- **The listed half.** A copy taken for an id the bindings do not list has no Remove left to erase it, so it stays until the
+  next attach, and a later Add of the same sim id (another character) would find the earlier character's state.
+- **The registered half.** `heldFirstState` hides a registered id's copy, and `markUnregistered` and the Remove erase it, so
+  without this half nothing reads a wrong state; but every correction of every registered character would be copied under
+  the lock (`CorrectionStateBuffer::kBufferBytes`, 384 B) for nothing, on the step's thread, while the frame thread reads the
+  table.
+
+**What breaks if it moves.** The listed half dropped: `SimNetFirstStateHold.ACopyIsHeldOnlyWhileTheIdIsListedAndUnregistered`
+fails at its last check, `CHECK( heldTick(bindings, kUnlisted) == kNone )` after id 6's Add (seen failing, og-brawler-bevy
+task 76a). The registered half dropped: no test sees it (the same task's mutant passed every case); only the cost above. The
+branch's erase dropped (the copy kept): no test sees it either, since `heldFirstState` hides the copy while the id is
+registered and the unregister and the Remove erase it (the review's mutant passed every case); only the cost of a
+384 B copy kept while the id is registered.
+
+Added by og-brawler-bevy task 76a.
+
+---
+
+## G-07 — every attach clears every held copy
+
+**Tag site:** `SimNetLink.h`, `LockedSimNetBindings::seedFrom`, the line above `m_held.clear();`.
+
+**The prohibition.** Do not narrow the clear to the ids the seeded mirror no longer lists, do not move it out of `seedFrom`,
+and do not drop it.
+
+**The consequence.** `seedFrom`'s only caller is `SimNetLink::attachSession`, so every attach, the first and every reattach,
+starts with no copy. The link's host holds nothing while no session is attached, so a copy kept across a detach, for an id
+the mirror still lists, is as old as the detach; a client host's start gate would then approve a state of any age.
+
+**What breaks if it moves.** `SimNetFirstStateHold.AnAttachClearsEveryHeldCopy` fails at
+`CHECK( heldTick(bindings, kListed) == kNone )` after the second seed (seen failing, og-brawler-bevy task 76a: the clear
+narrowed to the ids the mirror no longer lists).
+
+Added by og-brawler-bevy task 76a.
+
+---
+
 ## R. Retired ids
 
 None.

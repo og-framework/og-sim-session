@@ -7,6 +7,7 @@
 #include "OGNet/NetTypes.h"
 #include "OGSimNet/SimNetConnections.h"
 #include "OGSimNet/SimNetHost.h"
+#include "OGSimNet/SimNetLocalPlayers.h"
 #include "OGSimNet/SimNetRoster.h"
 #include "OGSimNet/SimNetServer.h"
 #include "OGSimNet/SimNetServerHost.h"
@@ -411,7 +412,57 @@ SrvState stateWithX(std::int32_t x)
 	state.edit<SrvPosition>().x = x;
 	return state;
 }
+
+std::vector<std::byte> localPlayerEnvelope(std::span<const std::byte> body)
+{
+	std::array<std::byte, kMaxSimMessageBytes> out{};
+	const size_t size = simEnvelope::writeLocalPlayerRequest(out, body);
+	REQUIRE(size == simEnvelope::kHeaderBytes + body.size());
+	return std::vector<std::byte>(out.begin(), out.begin() + static_cast<std::ptrdiff_t>(size));
+}
+
+std::vector<std::byte> localPlayerRequest(LocalPlayerOp op, std::uint8_t localIndex)
+{
+	const LocalPlayerMessage body = localPlayerCodec::encodeRequest(op, localIndex);
+	REQUIRE(body.size == kLocalPlayerRequestBytes);
+	return localPlayerEnvelope(body.view());
+}
+
+void pushControl(Fixture& f, SimConnectionId conn, const std::vector<std::byte>& bytes)
+{
+	REQUIRE(f.transport->inbox().pushMessage(conn, SimLane::Control, kPushSeconds, bytes));
+}
+
+std::vector<LocalPlayerEvent> takeEvents(FakeServer& server)
+{
+	std::vector<LocalPlayerEvent> out;
+	server.takeLocalPlayerEvents([&out](const LocalPlayerEvent& event) { out.push_back(event); });
+	return out;
+}
+
+std::vector<std::uint8_t> lastControlTo(const RecordingEndpoint& endpoint, SimConnectionId conn)
+{
+	std::vector<std::uint8_t> last;
+	for (const RecordingEndpoint::Call& call : endpoint.on(ognet::Lane::Control))
+	{
+		if (!call.broadcast && call.id == conn)
+			last = call.bytes;
+	}
+	return last;
+}
+
+LocalPlayerEvent connEvent(LocalPlayerEvent::Kind kind, SimConnectionId conn) { return LocalPlayerEvent{kind, conn, kRosterNotLocal}; }
 } // namespace simNetServerTest
+
+template <>
+struct Catch::StringMaker<ogsimnet::LocalPlayerEvent>
+{
+	static std::string convert(const ogsimnet::LocalPlayerEvent& event)
+	{
+		return std::string("{") + ogsimnet::localPlayerEventKindName(event.kind) + " conn=" + std::to_string(event.conn)
+			+ " index=" + std::to_string(event.localIndex) + "}";
+	}
+};
 
 using namespace simNetServerTest;
 
@@ -1097,6 +1148,139 @@ TEST_CASE("SimNetServer.TheWindowLineReportsEveryTenSecondsOfHostTime", "[NetTra
 		   "eventsRefused=0 eventHighWater=2");
 }
 
+TEST_CASE("SimNetServer.WithLocalPlayerEventsOffARequestIsRefusedNotSupportedAndTheWindowLineIsUnchanged", "[NetTransport][SimNetServer]")
+{
+	Fixture f;
+	f.connect(kConnA);
+	f.connect(kConnB);
+	f.addRecorded<SimA>(kSimA0, 0u, kConnA, 0u);
+	f.host.now = 50.0;
+	f.server->drain();
+	f.server->afterInlineBatch(f.host.tick);
+
+	f.push(kConnB, inputSet({{kSimA0, {{100u, 1}}}}));
+	f.push(kConnB, inputSet({{kSimUnknown, {{100u, 1}}}}));
+	std::vector<std::byte> bad = inputSet({{kSimA0, {{100u, 1}}}});
+	bad[0] = std::byte{0x7E};
+	f.push(kConnA, bad);
+	f.server->drain();
+	f.host.now = 60.0;
+	f.server->afterInlineBatch(f.host.tick);
+	REQUIRE(f.linesWith("[SimNet.Window]").size() == 1u);
+	CHECK(f.linesWith("[SimNet.Window]")[0]
+		== "[Warning][SimNet.Window] role=server drains=2 msgs=3 maxDepth=3 drops=0 tooLarge=0 badDecode=1 refusedNotOwner=1 "
+		   "unknownSim=1 statesSent=0 relaysSent=0 overBudget=0 quotaRefused=0 controlHighWater=0 quotaDisconnects=0 "
+		   "eventsRefused=0 eventHighWater=2");
+	CHECK_FALSE(f.server->localPlayerEventsEnabled());
+	CHECK(f.linesWith("[SimNet.LocalPlayer]").empty());
+	CHECK(takeEvents(*f.server).empty());
+
+	pushControl(f, kConnA, localPlayerRequest(LocalPlayerOp::Join, 1u));
+	f.server->drain();
+
+	CHECK(lastControlTo(f.endpoint, kConnA) == std::vector<std::uint8_t>{0x02, 0x0C, 0x01, 0x01, 0x01, 0x01});
+	CHECK(f.linesWith("[SimNet.LocalPlayer]")
+		== std::vector<std::string>{"[SimNet.LocalPlayer] role=server conn=5 op=Join index=1 result=NotSupported"});
+	CHECK(takeEvents(*f.server).empty());
+	CHECK(f.server->stats().localPlayerRequests == 1u);
+	CHECK(f.server->stats().localPlayerRefusals == 1u);
+	CHECK(f.server->stats().badDecode == 1u);
+
+	f.host.now = 70.0;
+	f.server->afterInlineBatch(f.host.tick);
+	REQUIRE(f.linesWith("[SimNet.Window]").size() == 2u);
+	CHECK(f.linesWith("[SimNet.Window]")[1]
+		== "[Warning][SimNet.Window] role=server drains=1 msgs=1 maxDepth=1 drops=0 tooLarge=0 badDecode=0 refusedNotOwner=0 "
+		   "unknownSim=0 statesSent=0 relaysSent=0 overBudget=0 quotaRefused=0 controlHighWater=1 quotaDisconnects=0 "
+		   "eventsRefused=0 eventHighWater=2");
+}
+
+TEST_CASE("SimNetServer.AConnectJoinLeaveAndDropInOneDrainComeOutInThatOrder", "[NetTransport][SimNetServer]")
+{
+	Fixture f;
+	f.server->enableLocalPlayerEvents();
+	f.connect(kConnA);
+	pushControl(f, kConnA, localPlayerRequest(LocalPlayerOp::Join, 1u));
+	pushControl(f, kConnA, localPlayerRequest(LocalPlayerOp::Leave, 1u));
+	f.disconnect(kConnA);
+	f.server->drain();
+
+	CHECK(takeEvents(*f.server)
+		== std::vector<LocalPlayerEvent>{connEvent(LocalPlayerEvent::Kind::Attached, kConnA),
+			LocalPlayerEvent{LocalPlayerEvent::Kind::JoinRequested, kConnA, 1u},
+			LocalPlayerEvent{LocalPlayerEvent::Kind::LeaveRequested, kConnA, 1u},
+			connEvent(LocalPlayerEvent::Kind::Detached, kConnA)});
+	CHECK(takeEvents(*f.server).empty());
+	CHECK(f.linesWith("[SimNet.LocalPlayer]")
+		== std::vector<std::string>{"[SimNet.LocalPlayer] role=server events=on",
+			"[SimNet.LocalPlayer] role=server conn=5 op=Join index=1 result=Queued",
+			"[SimNet.LocalPlayer] role=server conn=5 op=Leave index=1 result=Queued"});
+	CHECK(f.server->stats().localPlayerRequests == 2u);
+	CHECK(f.server->stats().localPlayerRefusals == 0u);
+	CHECK(f.endpoint.on(ognet::Lane::Control).size() == 1u);
+}
+
+TEST_CASE("SimNetServer.TwoConnectionsRequestsAndDropsComeOutInTheInboxsOrderAcrossDrains", "[NetTransport][SimNetServer]")
+{
+	Fixture f;
+	f.server->enableLocalPlayerEvents();
+	f.connect(kConnA);
+	f.connect(kConnB);
+	pushControl(f, kConnB, localPlayerRequest(LocalPlayerOp::Join, 2u));
+	pushControl(f, kConnA, localPlayerRequest(LocalPlayerOp::Join, 1u));
+	f.disconnect(kConnA);
+	f.server->drain();
+	pushControl(f, kConnB, localPlayerRequest(LocalPlayerOp::Leave, 2u));
+	f.disconnect(kConnB);
+	f.server->drain();
+
+	CHECK(takeEvents(*f.server)
+		== std::vector<LocalPlayerEvent>{connEvent(LocalPlayerEvent::Kind::Attached, kConnA),
+			connEvent(LocalPlayerEvent::Kind::Attached, kConnB), LocalPlayerEvent{LocalPlayerEvent::Kind::JoinRequested, kConnB, 2u},
+			LocalPlayerEvent{LocalPlayerEvent::Kind::JoinRequested, kConnA, 1u}, connEvent(LocalPlayerEvent::Kind::Detached, kConnA),
+			LocalPlayerEvent{LocalPlayerEvent::Kind::LeaveRequested, kConnB, 2u}, connEvent(LocalPlayerEvent::Kind::Detached, kConnB)});
+	CHECK(takeEvents(*f.server).empty());
+}
+
+TEST_CASE("SimNetServer.WithLocalPlayerEventsOnAMalformedRequestIsBadDecodeAndTheHostsRefusalGoesOutAndIsCounted", "[NetTransport][SimNetServer]")
+{
+	Fixture f;
+	f.host.now = 50.0;
+	f.server->enableLocalPlayerEvents();
+	f.server->afterInlineBatch(f.host.tick);
+	f.connect(kConnA);
+	f.server->drain();
+	CHECK(takeEvents(*f.server) == std::vector<LocalPlayerEvent>{connEvent(LocalPlayerEvent::Kind::Attached, kConnA)});
+
+	const std::array<std::byte, 3u> version2{std::byte{0x02}, std::byte{0x01}, std::byte{0x01}};
+	const std::array<std::byte, 3u> index8{std::byte{0x01}, std::byte{0x01}, std::byte{0x08}};
+	pushControl(f, kConnA, localPlayerEnvelope(version2));
+	pushControl(f, kConnA, localPlayerEnvelope(index8));
+	pushControl(f, kConnA, localPlayerRequest(LocalPlayerOp::Join, 3u));
+	f.server->drain();
+
+	CHECK(f.server->stats().badDecode == 2u);
+	CHECK(f.server->stats().localPlayerRequests == 1u);
+	CHECK(takeEvents(*f.server) == std::vector<LocalPlayerEvent>{LocalPlayerEvent{LocalPlayerEvent::Kind::JoinRequested, kConnA, 3u}});
+	const size_t controlBefore = f.endpoint.on(ognet::Lane::Control).size();
+
+	f.server->sendLocalPlayerRefusal(kConnA, LocalPlayerOp::Join, 3u, LocalPlayerRefusal::SessionFull);
+	CHECK(f.endpoint.on(ognet::Lane::Control).size() == controlBefore + 1u);
+	CHECK(lastControlTo(f.endpoint, kConnA) == std::vector<std::uint8_t>{0x02, 0x0C, 0x01, 0x01, 0x03, 0x05});
+	CHECK(f.linesWith("[SimNet.LocalPlayer] role=server conn=")
+		== std::vector<std::string>{"[SimNet.LocalPlayer] role=server conn=5 op=Join index=3 result=Queued",
+			"[SimNet.LocalPlayer] role=server conn=5 op=Join index=3 result=SessionFull"});
+	CHECK(f.server->stats().localPlayerRefusals == 1u);
+
+	f.host.now = 60.0;
+	f.server->afterInlineBatch(f.host.tick);
+	REQUIRE(f.linesWith("[SimNet.Window]").size() == 1u);
+	CHECK(f.linesWith("[SimNet.Window]")[0]
+		== "[Warning][SimNet.Window] role=server drains=2 msgs=3 maxDepth=3 drops=0 tooLarge=0 badDecode=2 refusedNotOwner=0 "
+		   "unknownSim=0 statesSent=0 relaysSent=0 overBudget=0 quotaRefused=0 controlHighWater=3 quotaDisconnects=0 "
+		   "eventsRefused=0 eventHighWater=1 localPlayerRequests=1 localPlayerRefusals=1");
+}
+
 TEST_CASE("SimNetServer.AnOverBudgetFrameIsCountedAndStillSentInFull", "[NetTransport][SimNetServer]")
 {
 	TimeConfig config = testTimeConfig();
@@ -1552,4 +1736,20 @@ TEST_CASE("SimNetServer.Death.ARemovedSimIdIsNotRefusedAsLiveAndReachesTheRoster
 	CHECK(f.server->stats().addRefused == 0u);
 	FAIL((again == nullptr ? "SimNetServer::addCharacter refused a removed sim id as live"
 						   : "RosterAuthority::add's never-reused OG_CHECK did NOT fire for a removed sim id"));
+}
+
+TEST_CASE("SimNetServer.Death.EnablingLocalPlayerEventsAfterADrainFiresTheCheck", "[.][OGSimDeath]")
+{
+	Fixture f;
+	f.server->drain();
+	f.server->enableLocalPlayerEvents();
+	FAIL("SimNetServer::enableLocalPlayerEvents after a drain did NOT fire its OG_CHECK");
+}
+
+TEST_CASE("SimNetServer.Death.ARefusalWithNoEncodingFiresTheCheckAndSendsNothing", "[.][OGSimDeath]")
+{
+	Fixture f;
+	f.server->sendLocalPlayerRefusal(kConnA, LocalPlayerOp::Join, 8u, LocalPlayerRefusal::SessionFull);
+	CHECK(f.endpoint.calls.empty());
+	FAIL("SimNetServer::sendLocalPlayerRefusal of local index 8 did NOT fire its OG_CHECK");
 }

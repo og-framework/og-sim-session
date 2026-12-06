@@ -159,6 +159,7 @@ struct CountingPort
 	Server* server() { return serverPtr; }
 	Idle*   idle() { return nullptr; }
 	void    runRunnerRequests() {}
+	void    exchangePlayerEvents(Server&) {}
 	void    applyUnregisterRequests(NoClient&) {}
 	void    publishPresentation() {}
 	double  nowSeconds() const { return 0.0; }

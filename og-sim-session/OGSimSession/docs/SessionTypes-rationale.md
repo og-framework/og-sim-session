@@ -41,6 +41,16 @@ What the adapter hands the runtime's start (design §3.3, the SessionStart row),
 | `authorityIdleSlackSeconds` | `readAuthorityIdleSlackSeconds` (`UEAuthorityRunner.h`) |
 | `highResolutionWait` | og-net's endpoint, `hasHighResolutionWait` |
 | `staticWorld`, `physicsOnlyShapes` | the static import's `description` and `physicsOnly` (`UEStaticGeometryImporter.h`), which the engine traits split into the world's two static sets |
+| `localPlayers` | empty: Unreal runs no local-player desk (og-brawler-bevy task 51; below) |
+
+**`localPlayers` and `LocalPlayerAdmissionConfig`** (og-brawler-bevy task 51). An authority whose start carries a
+`LocalPlayerAdmissionConfig` gets the local-player desk, and its og-sim-net server's local-player events are turned on
+(`SessionRuntime-rationale.md` §10); empty, the default, gives neither. The config's three members (`maxPerConnection`,
+`maxTotal`, `seatPrimaryOnAttach`), their defaults and their bounds are `SessionLocalPlayers-rationale.md` §2. The struct is
+declared here, not in `SessionLocalPlayers.h` where task 52 put it, because `SessionStart` names it and the desk's header
+includes `SessionThreads.h`, which includes this header: declared there, the two headers would include each other. Its bounds
+check, `isValidAdmissionConfig`, stays in `SessionLocalPlayers.h` with the table that checks it. The default `maxTotal` is
+og-simulation's `kMaxSimulatableSlots` (`BodySlotOccupancy.h`), the one include this added.
 
 The design also names the world host's options (gravity, contact counts, mapped categories, the backend's log function).
 They are the engine traits' own types, so they join `SessionStart` with the composition (task 31), not before.

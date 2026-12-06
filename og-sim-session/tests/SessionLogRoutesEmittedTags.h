@@ -219,6 +219,8 @@ inline constexpr const char* kEmittedLines[] = {
 	"[SimHost.Window] role=",
 	"[SimHost.World] slots=",
 	"[SimNet.Host] refused role=",
+	"[SimNet.LocalPlayer] role=server conn=",
+	"[SimNet.LocalPlayer] role=server events=on",
 	"[Soak]",
 	"[Soak] client x",
 	"[Soak] server",

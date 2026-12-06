@@ -7,6 +7,7 @@
 
 #include <algorithm>
 #include <array>
+#include <concepts>
 #include <cstddef>
 #include <cstdint>
 #include <limits>
@@ -80,6 +81,17 @@ public:
 	bool markUnregistered(uint8_t simId) { return takeRegistration(simId); }
 
 	bool isRegistered(uint8_t simId) const { return m_registered[simId]; }
+
+	template <class Fn>
+		requires std::invocable<Fn&, const RosterEntry&>
+	void forEachEntry(Fn&& fn) const
+	{
+		for (const RosterEntry& entry : m_entries)
+		{
+			if (entry.simId != 0u)
+				fn(entry);
+		}
+	}
 
 	bool operator==(const SimNetBindings&) const = default;
 

@@ -10,6 +10,7 @@
 #include <functional>
 #include <memory>
 #include <optional>
+#include <set>
 #include <string>
 #include <string_view>
 #include <thread>
@@ -47,6 +48,7 @@
 #include "OGSimSession/SessionEngine.h"
 #include "OGSimSession/SessionKnobs.h"
 #include "OGSimSession/SessionLifecycle.h"
+#include "OGSimSession/SessionLocalPlayers.h"
 #include "OGSimSession/SessionNetHooks.h"
 #include "OGSimSession/SessionThreads.h"
 #include "OGSimSession/SessionTickGame.h"
@@ -315,6 +317,37 @@ static_assert(!kModels<MakeBodyRequestTakingAMutableRequest>,
 	"runtime passes the lifecycle's const RegisterRequest through");
 } // namespace sessionRuntimeHostSelfCheck
 
+template <typename H>
+concept SessionSlotCount = requires(const H& host)
+{
+	{ host.slotsInUse() } -> std::convertible_to<std::size_t>;
+};
+
+namespace sessionSlotCountSelfCheck
+{
+struct CountsItsSlots
+{
+	std::size_t slotsInUse() const;
+};
+
+struct CountsOnlyWhenMutable
+{
+	std::size_t slotsInUse();
+};
+
+struct NoCount
+{
+};
+
+static_assert(SessionSlotCount<CountsItsSlots>,
+	"SessionSlotCount self-check: a world host that counts the slots it holds (JoltTickWorldHost::slotsInUse) satisfies it");
+static_assert(!SessionSlotCount<CountsOnlyWhenMutable>,
+	"SessionSlotCount self-check: slotsInUse must be callable on a const host; the authority's body request only reads it");
+static_assert(!SessionSlotCount<NoCount>,
+	"SessionSlotCount self-check: slotsInUse() is required; without it the authority's body request cannot see a full slot "
+	"table, and acquire's OG_CHECK on a full table fires when a seat turns over at capacity (og-brawler-bevy task 51b, R1)");
+} // namespace sessionSlotCountSelfCheck
+
 template <typename TraitsT>
 class SessionRuntime
 {
@@ -448,6 +481,7 @@ public:
 
 	auto* lifecycle() { return m_lifecycle.has_value() ? &*m_lifecycle : nullptr; }
 	auto* authorityLifecycle() { return m_authorityLifecycle.has_value() ? &*m_authorityLifecycle : nullptr; }
+	SessionAuthorityPlayers* authorityPlayers() { return m_authorityPlayers.has_value() ? &*m_authorityPlayers : nullptr; }
 
 	bool bodiesResolvable(const Simulatable& simulatable) const
 	{
@@ -634,6 +668,11 @@ private:
 		Server* server() { return runtime->m_simNetServer.has_value() ? &*runtime->m_simNetServer : nullptr; }
 		Idle*   idle() { return runtime->m_simNetIdle.has_value() ? &*runtime->m_simNetIdle : nullptr; }
 		void    runRunnerRequests() { runtime->m_authorityLifecycle->applyRequests(); }
+		void    exchangePlayerEvents(Server& server)
+		{
+			if (runtime->m_authorityPlayers.has_value())
+				runtime->m_authorityPlayers->exchange(server);
+		}
 		void    applyUnregisterRequests(typename Lanes::Client& client) { runtime->m_lifecycle->applyRequests(client); }
 		void    publishPresentation() { runtime->publishAuthorityPresentation_Runner(); }
 		double  nowSeconds() const { return runtime->m_frameEngine.nowSeconds(); }
@@ -696,19 +735,45 @@ private:
 		using Request     = BodyRequest;
 		using Simulatable = SessionRuntime::Simulatable;
 
+		static constexpr std::size_t kFullWaitsLoggedCap = 256u;
+
 		SessionRuntime* runtime = nullptr;
 
 		Request makeRequest(const RegisterRequest& request) { return runtime->m_host.makeBodyRequest(request); }
 
 		bool create(const Request& request, Simulatable& simulatable, uint32_t id)
 		{
+			const WorldHost& host = runtime->m_physicsBackendWorlds.host;
+			if (host.slotsInUse() < kMaxSimulatableSlots || runtime->m_fullWaitsLogged.size() >= kFullWaitsLoggedCap)
+				runtime->m_fullWaitsLogged.clear();
+			// ⛔G-09  docs/SessionRuntime-guards.md
+			if (!host.slotOf(request.key).has_value() && host.slotsInUse() >= kMaxSimulatableSlots)
+			{
+				if (runtime->m_fullWaitsLogged.insert(request.key).second)
+				{
+					char line[160];
+					std::snprintf(line, sizeof(line), "[SimHost.Slot] wait=Full owner=%s inUse=%u", request.name.c_str(),
+						static_cast<unsigned>(host.slotsInUse()));
+					runtime->m_frameEngine.logRouted(line);
+				}
+				return false;
+			}
+			runtime->m_fullWaitsLogged.erase(request.key);
 			return runtime->acquireAndBind(request, [](uint32_t) {}, id, simulatable);
 		}
 
 		std::optional<uint32_t> slotOf(uint64_t key) { return runtime->m_physicsBackendWorlds.host.slotOf(key); }
 		void onRegistered(uint64_t key, uint32_t id) { runtime->bodiesRegistered(id, key); }
-		void release(uint64_t key, uint32_t id) { runtime->forgetBodies(id, key, /*releaseSlot=*/true); }
+		void release(uint64_t key, uint32_t id)
+		{
+			runtime->m_fullWaitsLogged.clear();
+			runtime->forgetBodies(id, key, /*releaseSlot=*/true);
+		}
 	};
+
+	static_assert(SessionSlotCount<WorldHost>,
+		"SessionRuntime: the engine traits' world host counts the slots it holds, so the authority's body request waits "
+		"(BodiesPending) on a full slot table rather than calling acquire on it (og-brawler-bevy task 51b, R1)");
 
 	static_assert(SessionBodies<AuthorityBodies>,
 		"SessionRuntime: the runtime's tick backend is the authority lifecycle's bodies provider, og-sim-session's "
@@ -814,6 +879,8 @@ private:
 	Link* m_simNetLanes = nullptr;
 	std::optional<SimNetServerHost> m_simNetServerHost;
 	std::optional<SimNetServer> m_simNetServer;
+	std::optional<SessionAuthorityPlayers> m_authorityPlayers;
+	std::set<uint64_t>                     m_fullWaitsLogged;
 	std::optional<SimNetIdle> m_simNetIdle;
 	decltype(std::declval<Link&>().clockServer()) m_clockServer = nullptr;
 	bool m_runnerStopped = false;
@@ -1197,6 +1264,11 @@ void SessionRuntime<TraitsT>::attachServerLink()
 		ogsimnet::correctionAllowanceBytes(endpointConfig.lanes, endpointConfig.budget,
 			static_cast<double>(NetConfig::tickFrequencyHz)));
 	m_simNetServer->bindLifecycle(m_storage, m_reconciliation, m_inputResolution, m_netSync);
+	if (m_start.localPlayers.has_value())
+	{
+		m_authorityPlayers.emplace(*m_threads, *m_start.localPlayers);
+		m_simNetServer->enableLocalPlayerEvents();
+	}
 	m_clockServer = lanes->clockServer();
 	m_simNetIdle.emplace(lanes->endpoint());
 	lanes->bindAuthorityRunner([this]()

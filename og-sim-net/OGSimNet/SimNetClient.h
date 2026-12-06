@@ -5,6 +5,7 @@
 #include "OGSimNet/SimNetChannel.h"
 #include "OGSimNet/SimNetClock.h"
 #include "OGSimNet/SimNetHost.h"
+#include "OGSimNet/SimNetLocalPlayers.h"
 #include "OGSimNet/SimNetRoster.h"
 #include "OGSimNet/SimNetServer.h"
 #include "OGSimNet/SimNetTransport.h"
@@ -112,6 +113,7 @@ struct SimNetClientStats
 	uint64_t connects = 0u;
 	uint64_t disconnects = 0u;
 	uint64_t quotaDisconnects = 0u;
+	uint64_t localPlayerRefusalsDropped = 0u;
 };
 
 inline constexpr char kReceiveCorrectionStateFormat[] = "[ReceiveCorrectionState] id=%u tick=%u";
@@ -188,6 +190,14 @@ public:
 	static_assert(SimNetClockRttSampleHookWellFormed<HostT>,
 		"SimNetClient: the host's onClockSample member, if it has one, must be callable as onClockSample(const "
 		"SimClockRttSample&) -> void; any other shape would never be called, and the clock would stay on the engine ping");
+	static_assert(SimNetLocalPlayerRefusedHookWellFormed<HostT>,
+		"SimNetClient: the host's onLocalPlayerRefused member, if it has one, must be callable as onLocalPlayerRefused(LocalPlayerOp, "
+		"uint8_t localIndex, LocalPlayerRefusal) -> void; any other shape would never be called, and every refusal would be "
+		"counted dropped");
+	static_assert(SimNetCorrectionStoredHookWellFormed<HostT>,
+		"SimNetClient: the host's onCorrectionStored member, if it has one, must be callable as onCorrectionStored(uint8_t simId, "
+		"const CorrectionStateBuffer&) -> void; any other shape would never be called, and no stored correction would reach the "
+		"host's held first state");
 
 	SimNetClient(HostT& host, TransportT& transport)
 		: m_host(host)
@@ -444,10 +454,27 @@ private:
 		case SimMessageKind::ConnectionTier:
 			onTier(message.value);
 			return;
+		case SimMessageKind::LocalPlayerRefusal:
+			onLocalPlayerRefusal(message.body);
+			return;
 		default:
 			countBadDecode();
 			return;
 		}
+	}
+
+	void onLocalPlayerRefusal(std::span<const std::byte> body)
+	{
+		const DecodedLocalPlayerRefusal refusal = localPlayerCodec::decodeRefusal(body);
+		if (refusal.refusal != LocalPlayerDecodeRefusal::None)
+		{
+			countBadDecode();
+			return;
+		}
+		if constexpr (SimNetLocalPlayerRefusedHook<HostT>)
+			m_host.onLocalPlayerRefused(refusal.op, refusal.localIndex, refusal.reason);
+		else
+			++m_stats.localPlayerRefusalsDropped;
 	}
 
 	void onRoster(std::span<const std::byte> body)
@@ -583,6 +610,11 @@ private:
 			return;
 		}
 		++m_stats.correctionsStored;
+		if constexpr (SimNetCorrectionStoredHook<HostT>)
+		{
+			// ⛔G-15  docs/SimNetClient-guards.md
+			m_host.onCorrectionStored(message.simId, std::as_const(*target).getSyncedCorrectionStateBuffer());
+		}
 	}
 
 	void onClock(uint32_t tick)

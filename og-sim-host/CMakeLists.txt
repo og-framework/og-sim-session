@@ -1,0 +1,145 @@
+# SPDX-License-Identifier: MPL-2.0
+# README.md
+
+cmake_minimum_required(VERSION 3.20)
+project(OGSimHost CXX)
+
+if(PROJECT_IS_TOP_LEVEL)
+    set(CMAKE_CXX_STANDARD 20)
+    set(CMAKE_CXX_STANDARD_REQUIRED ON)
+    if(MSVC)
+        add_compile_options(/Zc:preprocessor /utf-8)
+    endif()
+    add_compile_definitions(OG_STANDALONE_BUILD)
+    enable_testing()
+endif()
+
+if(NOT TARGET og_sim_session)
+    set(OG_SIM_SESSION_DIR "" CACHE PATH "Root of an og-sim-session folder (the directory that holds OGSimSession/ and its CMakeLists.txt)")
+    if(NOT EXISTS "${OG_SIM_SESSION_DIR}/CMakeLists.txt")
+        message(FATAL_ERROR "og-sim-host: set OG_SIM_SESSION_DIR to the og-sim-session folder (it takes og-sim-net, og-simulation and og-net the same way)")
+    endif()
+    add_subdirectory("${OG_SIM_SESSION_DIR}" "${CMAKE_CURRENT_BINARY_DIR}/og_sim_session")
+endif()
+
+file(GLOB_RECURSE OGSIMHOST_CORE_HEADERS CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/OGSimHost/*.h")
+file(GLOB_RECURSE OGSIMHOST_STD_HEADERS CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/OGSimHostStd/*.h")
+
+add_library(og_sim_host INTERFACE)
+target_sources(og_sim_host INTERFACE ${OGSIMHOST_CORE_HEADERS})
+target_include_directories(og_sim_host INTERFACE ${CMAKE_CURRENT_SOURCE_DIR})
+target_compile_features(og_sim_host INTERFACE cxx_std_20)
+target_link_libraries(og_sim_host INTERFACE og_sim_session)
+
+add_library(og_sim_host_std INTERFACE)
+target_sources(og_sim_host_std INTERFACE ${OGSIMHOST_STD_HEADERS})
+target_link_libraries(og_sim_host_std INTERFACE og_sim_host og_net)
+
+set(OGSIMHOST_HEADER_TUS "")
+foreach(header IN LISTS OGSIMHOST_CORE_HEADERS OGSIMHOST_STD_HEADERS)
+    file(RELATIVE_PATH header_rel "${CMAKE_CURRENT_SOURCE_DIR}" "${header}")
+    string(MAKE_C_IDENTIFIER "${header_rel}" header_id)
+    set(header_tu "${CMAKE_CURRENT_BINARY_DIR}/header_check/${header_id}.cpp")
+    set(header_tu_text "#include \"${header_rel}\"\n")
+    if(EXISTS "${header_tu}")
+        file(READ "${header_tu}" header_tu_old)
+    else()
+        set(header_tu_old "")
+    endif()
+    if(NOT header_tu_old STREQUAL header_tu_text)
+        file(WRITE "${header_tu}" "${header_tu_text}")
+    endif()
+    list(APPEND OGSIMHOST_HEADER_TUS "${header_tu}")
+endforeach()
+
+add_library(og_sim_host_header_check OBJECT ${OGSIMHOST_HEADER_TUS})
+target_link_libraries(og_sim_host_header_check PRIVATE og_sim_host_std)
+if(MSVC)
+    target_compile_options(og_sim_host_header_check PRIVATE /GR- /EHs-c- /wd4577)
+    target_compile_definitions(og_sim_host_header_check PRIVATE _HAS_EXCEPTIONS=0)
+else()
+    target_compile_options(og_sim_host_header_check PRIVATE -fno-rtti -fno-exceptions)
+endif()
+
+set(OG_SIMULATION_TESTS_DIR "" CACHE PATH "Root of an og-simulation-tests checkout (the directory that holds Source/OGSimulationTests/)")
+set(OGNET_CATCH2_DIR "" CACHE PATH "Directory holding catch_amalgamated.hpp and catch_amalgamated.cpp (Catch2 v3); empty skips the tests")
+
+set(OGSIMHOST_TESTS_DIR "${OG_SIMULATION_TESTS_DIR}/Source/OGSimulationTests")
+if(OGNET_CATCH2_DIR STREQUAL "" OR OG_SIMULATION_TESTS_DIR STREQUAL "")
+    message(STATUS "og-sim-host: OGNET_CATCH2_DIR or OG_SIMULATION_TESTS_DIR is empty; og_sim_host_tests is not built")
+elseif(NOT TARGET og_simulation_jolt)
+    message(STATUS "og-sim-host: no og_simulation_jolt target (set OG_SIMULATION_JOLT_DIR); og_sim_host_tests is not built")
+elseif(NOT EXISTS "${OGSIMHOST_TESTS_DIR}/OgTagAliases.cpp" OR NOT EXISTS "${OGSIMHOST_TESTS_DIR}/Jolt/JoltWorldTestRig.h")
+    message(FATAL_ERROR "og-sim-host: OG_SIMULATION_TESTS_DIR (${OG_SIMULATION_TESTS_DIR}) holds no "
+        "Source/OGSimulationTests/OgTagAliases.cpp and Jolt/JoltWorldTestRig.h")
+else()
+    if(NOT TARGET Catch2)
+        add_library(Catch2 STATIC "${OGNET_CATCH2_DIR}/catch_amalgamated.cpp")
+        target_include_directories(Catch2 PUBLIC "${OGNET_CATCH2_DIR}")
+    endif()
+    if(EXISTS "${OGNET_CATCH2_DIR}/Catch.cmake")
+        list(APPEND CMAKE_MODULE_PATH "${OGNET_CATCH2_DIR}")
+        include(Catch)
+    endif()
+    get_target_property(OGSIMHOST_SESSION_ROOT og_sim_session SOURCE_DIR)
+    get_target_property(OGSIMHOST_OGNET_ROOT og_net SOURCE_DIR)
+    set(OGSIMHOST_TEST_INCLUDES "${OGSIMHOST_TESTS_DIR}" "${OGSIMHOST_OGNET_ROOT}/tests" "${OGSIMHOST_SESSION_ROOT}/tests")
+
+    option(OG_SIM_SESSION_LIVE_CHECKS "Build og_sim_session_headless_tests with OG_CHECK live (OG_CHECKS_LIVE), whatever NDEBUG says" ON)
+    option(OG_SIM_HOST_LIVE_CHECKS "Build og_sim_host_tests with OG_CHECK live (OG_CHECKS_LIVE), whatever NDEBUG says" ON)
+
+    add_executable(og_sim_session_headless_tests "${OGSIMHOST_SESSION_ROOT}/tests/HeadlessSessionIntegrationTest.cpp"
+        "${OGSIMHOST_TESTS_DIR}/OgTagAliases.cpp")
+    file(GLOB OGSIMHOST_TEST_SOURCES CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/tests/*.cpp")
+    add_executable(og_sim_host_tests ${OGSIMHOST_TEST_SOURCES} "${OGSIMHOST_TESTS_DIR}/OgTagAliases.cpp")
+    foreach(test_target og_sim_session_headless_tests og_sim_host_tests)
+        target_include_directories(${test_target} PRIVATE ${OGSIMHOST_TEST_INCLUDES})
+        target_compile_definitions(${test_target} PRIVATE WITH_LOW_LEVEL_TESTS=1)
+        target_link_libraries(${test_target} PRIVATE og_sim_host_std og_simulation_jolt Catch2)
+        if(MSVC)
+            target_compile_options(${test_target} PRIVATE /bigobj /GR-)
+        else()
+            target_compile_options(${test_target} PRIVATE -fno-rtti)
+        endif()
+        if(ANDROID)
+            target_link_libraries(${test_target} PRIVATE log)
+        endif()
+    endforeach()
+    if(OG_SIM_SESSION_LIVE_CHECKS)
+        target_compile_definitions(og_sim_session_headless_tests PRIVATE OG_CHECKS_LIVE)
+    endif()
+    if(OG_SIM_HOST_LIVE_CHECKS)
+        target_compile_definitions(og_sim_host_tests PRIVATE OG_CHECKS_LIVE)
+    endif()
+
+    if(COMMAND catch_discover_tests)
+        catch_discover_tests(og_sim_session_headless_tests TEST_SPEC "[@og]" TEST_PREFIX "og_sim_session: "
+            PROPERTIES LABELS og_sim_session)
+        catch_discover_tests(og_sim_host_tests TEST_SPEC "[@og]" TEST_PREFIX "og_sim_host: " PROPERTIES LABELS og_sim_host)
+    else()
+        add_test(NAME og_sim_session_headless_tests COMMAND og_sim_session_headless_tests "[@og]")
+        set_tests_properties(og_sim_session_headless_tests PROPERTIES LABELS og_sim_session)
+        add_test(NAME og_sim_host_tests COMMAND og_sim_host_tests "[@og]")
+        set_tests_properties(og_sim_host_tests PROPERTIES LABELS og_sim_host)
+    endif()
+    if(OG_SIM_SESSION_LIVE_CHECKS)
+        add_test(NAME og_sim_session_headless_thread_check_fires
+            COMMAND og_sim_session_headless_tests "HeadlessSession.StartFrameFromASecondThreadTripsTheThreadCheck")
+        add_test(NAME og_sim_session_headless_netio_check_fires
+            COMMAND og_sim_session_headless_tests "HeadlessSession.AServiceNetOpOffOgNetsIoThreadTripsTheExactRow")
+        set_tests_properties(og_sim_session_headless_thread_check_fires og_sim_session_headless_netio_check_fires PROPERTIES
+            LABELS og_sim_session
+            PASS_REGULAR_EXPRESSION "OG_CHECK failed: isAllowed\\(op\\) \\([^\n]*SessionThreads\\.h:[0-9]+\\)"
+            FAIL_REGULAR_EXPRESSION "did NOT fire")
+    endif()
+    if(OG_SIM_HOST_LIVE_CHECKS)
+        add_test(NAME og_sim_host_udp_thread_check_fires
+            COMMAND og_sim_host_tests "StdSessionHost.StartFrameFromASecondThreadTripsTheThreadCheckOverUdp")
+        add_test(NAME og_sim_host_udp_netio_check_fires
+            COMMAND og_sim_host_tests "StdSessionHost.AServiceNetOpOffOgNetsIoThreadTripsTheExactRowOverUdp")
+        set_tests_properties(og_sim_host_udp_thread_check_fires og_sim_host_udp_netio_check_fires PROPERTIES
+            LABELS og_sim_host
+            PASS_REGULAR_EXPRESSION "OG_CHECK failed: isAllowed\\(op\\) \\([^\n]*SessionThreads\\.h:[0-9]+\\)"
+            FAIL_REGULAR_EXPRESSION "did NOT fire")
+    endif()
+endif()

@@ -68,9 +68,12 @@ least affected, which is why the consumer takes its offset from it.
 - **The envelope refuses both kinds.** `simEnvelope::decode` has no body layout for kinds 5 and 6 (`hasBodyLayout`), so a
   session's drain that meets a raw ping or pong counts a bad decode and applies nothing. The clock's handler (§3) is their
   only reader, and the header's `static_assert` keeps it that way.
-- **The record is not a message.** Its version byte, 2, is one no envelope carries (`kSimEnvelopeVersion` is 1), so the
+- **The record is not a message.** Its version byte, `0x80`, is one no envelope carries (`kSimEnvelopeVersion` is 2), so the
   envelope refuses a record (`Version`) and a record cannot be mistaken for a pong. It was 0 before the age; the next
-  value, 1, is the envelope's, which the header's `static_assert` refuses, so the age took 2. A message from the network that is shaped
+  value, 1, was the envelope's, which the header's `static_assert` refuses, so the age took 2. When the envelope went to 2
+  (og-brawler-bevy task 49, the local-player kinds) the same `static_assert` refused 2, and the record moved to `0x80`: the
+  top half of the byte, which a count of envelope layouts will not reach, so the next envelope bump does not move it again.
+  The record never leaves the process, so its version is in no wire token and the move changes nothing between builds. A message from the network that is shaped
   like a record is dropped by the client's handler and counted (`forgedRecordsDropped`): only the handler writes records.
   `simNetClock::readSample(record)`, or the client's `readSample`, turns an inbox record back into a sample, and returns
   nothing for any other record.

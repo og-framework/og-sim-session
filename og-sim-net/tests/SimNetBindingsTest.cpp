@@ -81,6 +81,26 @@ TEST_CASE("SimNetBindings.WaitBeforeTheAddThenReadyWithTheSlotAndLocalIndex", "[
 	CHECK_FALSE(bindings.isRegistered(4u));
 }
 
+TEST_CASE("SimNetBindings.ForEachEntryListsEveryEntryWithItsLocalIndexInSimIdOrder", "[NetTransport][SimNetBindings]")
+{
+	SimNetBindings bindings;
+	bindings.onRosterAdded(RosterEntry{9u, 2u, kRosterNotLocal});
+	bindings.onRosterAdded(RosterEntry{3u, 0u, 1u});
+	bindings.onRosterAdded(RosterEntry{4u, 1u, kRosterNotLocal});
+
+	std::vector<std::string> listed;
+	const auto list = [&listed](const RosterEntry& entry) {
+		listed.push_back(std::to_string(entry.simId) + "/" + std::to_string(entry.physicsSlot) + "/" + std::to_string(entry.localIndex));
+	};
+	bindings.forEachEntry(list);
+	CHECK(listed == std::vector<std::string>{"3/0/1", "4/1/255", "9/2/255"});
+
+	listed.clear();
+	bindings.onRosterRemoved(4u);
+	bindings.forEachEntry(list);
+	CHECK(listed == std::vector<std::string>{"3/0/1", "9/2/255"});
+}
+
 TEST_CASE("SimNetBindings.RoleMismatchBothWays", "[NetTransport][SimNetBindings]")
 {
 	SimNetBindings bindings;

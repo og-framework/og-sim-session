@@ -8,7 +8,7 @@ connection tier for a listener that binds late, and emits its window line from `
 optional host hook ahead of its decode (§4), and while its listener is unbound holds the newest one for the first clock
 tick after the bind (§19). It drains at step start (§16) and sends each tick's input set at capture, from the
 step (§17). A host can
-enqueue a character's registration and unregistration for the drain to apply (§18). The prohibitions that govern its lines are in `SimNetClient-guards.md`; the host services it calls are described in
+enqueue a character's registration and unregistration for the drain to apply (§18), and hands each correction it stores to an optional host hook (§21). The prohibitions that govern its lines are in `SimNetClient-guards.md`; the host services it calls are described in
 `SimNetHost-rationale.md`.
 
 **If this file and `SimNetClient.h` disagree, the header is authoritative and this file is stale.**
@@ -93,7 +93,7 @@ Each message is decoded with the game's shape, for the server-to-client directio
   envelope's length check is that decode's first step.
 - Any other refusal, and any kind a client never receives (an input set), counts `badDecode` and is dropped.
 - **Roster** → the mirror (§5); **RelayRing** → §6; **CorrectionState** → §7; **ClockPublish** → §8; **RelayFloor** and
-  **ConnectionTier** → §9.
+  **ConnectionTier** → §9; **LocalPlayerRefusal** → §20.
 
 **The delivery hook.** When the host has `noteDelivered(SimLane, double recvSeconds)`, the session calls it once for every
 `Message` record it drains, with the record's lane and receive time, before the refusal check and before it decodes the
@@ -184,6 +184,8 @@ In order:
 6. **`storeCorrection`**, which calls the bound correction callback (NetSync's inject). The envelope has already checked the
    payload's exact length for this correction version, so a refusal here counts `badDecode` and cannot happen with a decoded
    message.
+7. **The host's hook** (og-brawler-bevy task 76a; §21), when the host has one: `onCorrectionStored(simId, buffer)` with the
+   buffer just stored, read through the channel's const accessor (G-15).
 
 ## §8 The clock
 
@@ -319,6 +321,11 @@ recording endpoint; the others run P2-10's server session and the client session
   the transport, as `afterCaptureTick_Step` does.
 - **The delivery hook:** a host with `noteDelivered` sees one call per message record, with its lane and receive time (a
   malformed message and one ignored while refused included), and none for connection events.
+- **The stored-correction hook** (§21, og-brawler-bevy task 76a): the recording host's `onCorrectionStored` records the sim
+  id and the tick read from the buffer, and the buffer's bytes. Corrections at ticks 20 (stored), 21 for an unlisted sim id,
+  19 (stale) and 20 again (duplicate) reach the hook once, with the bytes of the correction at 20, which are the channel's;
+  a correction at 22 reaches it next. The channel's `isDirty()` stays false. A host whose hook takes a mutable buffer is not
+  well formed (a `static_assert` in the case).
 - **SimClock samples** (the route test, `[NetTransport][SimNetClockRoute]`): a real `SimNetClockClient` on the session's
   transport, with the listener bound, pings through a capturing endpoint, and a pong delivered through the SimClock lane's handler reaches
   the host's `onClockSample` bit for bit as `simNetClock::sampleOf(pong, t3)`, before the drain's clock tick, with no
@@ -546,3 +553,44 @@ client host; og-session-runtime task 20 moved it here, beside the floor and tier
   six before task 9); in its packaged gates, 1 to 4 of 6 clients per side on shape (a) (G-SR1c's candidate 4, G-SR2's
   reference 4 and candidate 1) and none on shapes (b) and (c) (0 of 4 and 0 of 3 per side). So a held sample is fed on
   some joins, not most.
+
+## §20 A local-player refusal (og-brawler-bevy task 50)
+
+The server answers a client's `LocalPlayerRequest` it will not grant with a `LocalPlayerRefusal` on the Control lane
+(`SimNetServer-rationale.md` §17; the body is `SimNetLocalPlayers-rationale.md` §2's).
+- **Decode.** `onMessage`'s switch hands the body to `localPlayerCodec::decodeRefusal`. A body the codec refuses (another
+  version, an op, an index or a reason it does not know) counts `badDecode` and is dropped; a refusal on another lane is the
+  envelope's `WrongLane` and counts `badDecode` too. Neither disconnects: unlike a roster refusal (§10), a malformed refusal
+  leaves the session's view of the server's characters intact.
+- **Deliver.** A well-formed refusal goes to the host's optional `onLocalPlayerRefused(op, localIndex, reason)`
+  (`SimNetHost-rationale.md` §4c) on the drain's thread, in drain order, whether or not the listener is bound: a refusal needs
+  no world session, and og-sim-net's link stores it for the frame thread (`SimNetLink-rationale.md` §11). A host without the
+  hook compiles unchanged and the session counts the refusal in `SimNetClientStats::localPlayerRefusalsDropped`. A refused
+  stream (G-04) ignores a refusal like any message.
+- **Not on the window line.** The client's `[SimNet.Window]` line is unchanged (§13).
+- **Tests** (`SimNetClientTest.cpp`): a host without the hook counts two refusals dropped and no `badDecode`; a host with it
+  hears one well-formed refusal once with its three fields, and a refusal with reason 7 and one on the SimState lane are two
+  `badDecode` and reach nothing.
+
+## §21 The stored-correction hook (og-brawler-bevy task 76a)
+
+A host may hear of every correction the session stores, with the stored bytes. og-sim-net's link host uses it to hold each
+listed, unregistered character's newest authority state for its frame thread (`SimNetLink-rationale.md` §12), so a client
+can start a new character at the authority's position without a wire change.
+- **The concept.** `SimNetCorrectionStoredHook<H>` (`SimNetHost.h`) is an optional host member,
+  `onCorrectionStored(uint8_t simId, const CorrectionStateBuffer&) -> void`. `SimNetCorrectionStoredHookWellFormed<H>` is
+  "has the hook, or has no member of that name" (the name probe of the file's other optional hooks), and the session
+  `static_assert`s it: a member named `onCorrectionStored` that the session cannot call that way (a mutable buffer, another
+  return type, or private) would never be called. `SimNetHost.h`'s self-check has a reference host with the hook and those
+  three negatives.
+- **When it is called.** In `onCorrection`, last (§7, step 7): after the version checks, the arrival channel, the stale
+  filter, the `[ReceiveCorrectionState]` line, the State stamp and a successful `storeCorrection` with its
+  `correctionsStored` count (G-15). So it is never called for a correction the session drops, and the buffer it is handed is
+  the one just stored. It runs on the drain's thread, which is the frame thread before a session attaches and the step's
+  thread after (§16), whether or not the listener is bound; a host decides itself whether to act (the link host acts only
+  while a session is attached).
+- **Through the const accessor** (`std::as_const(*target)`): the channel's mutable `getSyncedCorrectionStateBuffer()` marks
+  it dirty (`SimNetChannel-guards.md` G-01). The const overload is the one the server's own flush reads
+  (`SimNetServer.h`'s `std::as_const(channel)`). A client channel's `isDirty()` stays what it was.
+- **Without the hook** a host compiles unchanged and the session stores the correction as before. `SimNetHost-rationale.md`
+  §4d lists this hook beside the other optional hooks (§4–§4c).

@@ -7,6 +7,7 @@
 #include "OGSimNet/SimNetChannel.h"
 #include "OGSimNet/SimNetConnections.h"
 #include "OGSimNet/SimNetHost.h"
+#include "OGSimNet/SimNetLocalPlayers.h"
 #include "OGSimNet/SimNetRoster.h"
 #include "OGSimulation/CorrectionStateBufferCodec.h"
 #include "OGSimulation/DeferredLifecycleQueue.h"
@@ -37,6 +38,7 @@
 #include <optional>
 #include <span>
 #include <string>
+#include <string_view>
 #include <tuple>
 #include <type_traits>
 #include <unordered_map>
@@ -139,6 +141,8 @@ struct SimNetServerStats
 	uint64_t quotaDisconnects = 0u;
 	uint64_t emptyBundles = 0u;
 	uint64_t addRefused = 0u;
+	uint64_t localPlayerRequests = 0u;
+	uint64_t localPlayerRefusals = 0u;
 };
 
 enum class AddCharacterRefusal : uint8_t { None, SimIdLive, SlotLive };
@@ -221,6 +225,40 @@ std::array<char, kSimNetWindowLineBytes> formatSimNetWindow(Counters... counters
 static_assert(simNetWindowCounterCount(kSimNetServerWindowFormat) == 16u
 		&& kSimNetWindowLineBytes >= sizeof(kSimNetServerWindowFormat) + simNetWindowCounterCount(kSimNetServerWindowFormat) * 20u,
 	"kSimNetWindowLineBytes must hold the server's [SimNet.Window] line with each of its sixteen counters at 20 digits");
+
+inline constexpr char kSimNetServerLocalPlayersWindowSuffix[] = " localPlayerRequests=%llu localPlayerRefusals=%llu";
+inline constexpr char kSimNetServerLocalPlayersWindowFormat[] =
+	"[Warning][SimNet.Window] role=server drains=%llu msgs=%llu maxDepth=%llu drops=%llu tooLarge=%llu badDecode=%llu "
+	"refusedNotOwner=%llu unknownSim=%llu statesSent=%llu relaysSent=%llu overBudget=%llu quotaRefused=%llu controlHighWater=%llu "
+	"quotaDisconnects=%llu eventsRefused=%llu eventHighWater=%llu localPlayerRequests=%llu localPlayerRefusals=%llu";
+
+static_assert(std::string_view(kSimNetServerLocalPlayersWindowFormat).starts_with(std::string_view(kSimNetServerWindowFormat))
+		&& std::string_view(kSimNetServerLocalPlayersWindowFormat).substr(sizeof(kSimNetServerWindowFormat) - 1u)
+			== std::string_view(kSimNetServerLocalPlayersWindowSuffix),
+	"kSimNetServerLocalPlayersWindowFormat is the server's [SimNet.Window] format with the two local-player counters appended, "
+	"so a server with local-player events on prints the same fields as one with them off, in the same order, and then those two");
+static_assert(simNetWindowCounterCount(kSimNetServerLocalPlayersWindowFormat) == 18u
+		&& kSimNetWindowLineBytes
+			>= sizeof(kSimNetServerLocalPlayersWindowFormat) + simNetWindowCounterCount(kSimNetServerLocalPlayersWindowFormat) * 20u,
+	"kSimNetWindowLineBytes must hold the local-player [SimNet.Window] line with each of its eighteen counters at 20 digits");
+
+inline constexpr char kSimNetLocalPlayerFormat[] = "[SimNet.LocalPlayer] role=server conn=%u op=%s index=%u result=%s";
+inline constexpr char kSimNetLocalPlayerQueued[] = "Queued";
+inline constexpr char kSimNetLocalPlayerEventsOnLine[] = "[SimNet.LocalPlayer] role=server events=on";
+inline constexpr size_t kSimNetLocalPlayerLineBytes = 112u;
+
+static_assert(kSimNetLocalPlayerLineBytes >= sizeof(kSimNetLocalPlayerFormat) + 10u + sizeof("Leave") + 3u + sizeof("IndexOutOfRange"),
+	"kSimNetLocalPlayerLineBytes must hold the [SimNet.LocalPlayer] line with a 10-digit connection id, the longest op (Leave), "
+	"a 3-digit index and the longest result (the refusal IndexOutOfRange)");
+
+inline std::array<char, kSimNetLocalPlayerLineBytes> formatLocalPlayerLine(SimConnectionId conn, LocalPlayerOp op, uint8_t localIndex,
+	const char* result)
+{
+	std::array<char, kSimNetLocalPlayerLineBytes> line{};
+	std::snprintf(line.data(), line.size(), kSimNetLocalPlayerFormat, static_cast<unsigned int>(conn), localPlayerOpName(op),
+		static_cast<unsigned>(localIndex), result);
+	return line;
+}
 
 inline constexpr char kSimNetQuotaDisconnectFormat[] =
 	"[Warning][SimNet.Disconnect] role=%s conn=%u cause=controlQuota (more undrained Control messages than its slot's quota)";
@@ -455,6 +493,45 @@ public:
 	bool lifecycleRegistered(uint8_t simId) const { return m_lifecycleUnregister[simId] != nullptr; }
 	const SimNetLifecycleStats& lifecycleStats() const { return m_lifecycleStats; }
 
+	void enableLocalPlayerEvents()
+	{
+		OG_CHECK(m_stats.drains == 0u,
+			"SimNetServer::enableLocalPlayerEvents: local-player events are turned on before the first drain, so the stream holds "
+			"an Attached for every connection the session attaches; turned on later, a connection an earlier drain attached would "
+			"send requests with no Attached before them");
+		m_localPlayerEvents = true;
+		m_host.log(kSimNetLocalPlayerEventsOnLine);
+	}
+
+	bool localPlayerEventsEnabled() const { return m_localPlayerEvents; }
+
+	template <class Fn>
+		requires std::invocable<Fn&, const LocalPlayerEvent&>
+	void takeLocalPlayerEvents(Fn&& fn)
+	{
+		m_takenLocalPlayerEvents.swap(m_localPlayerEventQueue);
+		for (const LocalPlayerEvent& event : m_takenLocalPlayerEvents)
+			fn(event);
+		m_takenLocalPlayerEvents.clear();
+	}
+
+	void sendLocalPlayerRefusal(SimConnectionId conn, LocalPlayerOp op, uint8_t localIndex, LocalPlayerRefusal reason)
+	{
+		const LocalPlayerMessage body = localPlayerCodec::encodeRefusal(op, localIndex, reason);
+		OG_CHECK(!body.empty(),
+			"SimNetServer::sendLocalPlayerRefusal: a refusal names a Join or a Leave, a local index up to kLocalPlayerMaxIndex and "
+			"one of the seven reasons; anything else has no encoding, and the client would count it as badDecode");
+		// ⛔G-15  docs/SimNetServer-guards.md
+		if (body.empty())
+			return;
+		MessageBytes out{};
+		const size_t size = simEnvelope::writeLocalPlayerRefusal(out, body.view());
+		m_transport.sendControl(conn, std::span<const std::byte>(out.data(), size));
+		++m_stats.localPlayerRefusals;
+		++m_window.localPlayerRefusals;
+		m_host.log(formatLocalPlayerLine(conn, op, localIndex, localPlayerRefusalName(reason)).data());
+	}
+
 	void publishClock(uint32_t tick) { m_clockTick = tick; }
 
 	void publishFloor(uint8_t floorTicks)
@@ -551,6 +628,8 @@ private:
 		uint64_t relaysSent = 0u;
 		uint64_t overBudget = 0u;
 		uint64_t quotaDisconnects = 0u;
+		uint64_t localPlayerRequests = 0u;
+		uint64_t localPlayerRefusals = 0u;
 	};
 
 	using MessageBytes = std::array<std::byte, kMaxSimMessageBytes>;
@@ -673,6 +752,7 @@ private:
 		case InboundKind::Connected:
 			m_liveness.apply(record);
 			attach(record.conn);
+			appendConnectionEvent(LocalPlayerEvent::Kind::Attached, record.conn);
 			return;
 		case InboundKind::Disconnected:
 			if (record.cause == InboundCause::ControlQuota)
@@ -683,6 +763,7 @@ private:
 			}
 			m_liveness.apply(record);
 			detach(record.conn);
+			appendConnectionEvent(LocalPlayerEvent::Kind::Detached, record.conn);
 			return;
 		case InboundKind::Message:
 			++m_stats.messages;
@@ -716,9 +797,39 @@ private:
 		m_host.log(formatAddRefused(simId, physicsSlot, reason).data());
 	}
 
+	void appendConnectionEvent(LocalPlayerEvent::Kind kind, SimConnectionId conn)
+	{
+		if (m_localPlayerEvents && conn != kInvalidSimConnection)
+			m_localPlayerEventQueue.push_back(LocalPlayerEvent{kind, conn, kRosterNotLocal});
+	}
+
+	void onLocalPlayerRequest(SimConnectionId conn, std::span<const std::byte> body)
+	{
+		const DecodedLocalPlayerRequest request = localPlayerCodec::decodeRequest(body);
+		if (request.refusal != LocalPlayerDecodeRefusal::None)
+		{
+			countBadDecode();
+			return;
+		}
+		++m_stats.localPlayerRequests;
+		++m_window.localPlayerRequests;
+		if (!m_localPlayerEvents)
+		{
+			sendLocalPlayerRefusal(conn, request.op, request.localIndex, LocalPlayerRefusal::NotSupported);
+			return;
+		}
+		m_localPlayerEventQueue.push_back(LocalPlayerEvent{localPlayerRequestEventKind(request.op), conn, request.localIndex});
+		m_host.log(formatLocalPlayerLine(conn, request.op, request.localIndex, kSimNetLocalPlayerQueued).data());
+	}
+
 	void onMessage(const InboundSimRecord& record)
 	{
 		const DecodedSimMessage message = simEnvelope::decode<Shape>(record.lane, SimDirection::ClientToServer, record.payload());
+		if (message.refusal == DecodeRefusal::None && message.kind == SimMessageKind::LocalPlayerRequest)
+		{
+			onLocalPlayerRequest(record.conn, message.body);
+			return;
+		}
 		if (message.refusal != DecodeRefusal::None || message.kind != SimMessageKind::InputBundleSet)
 		{
 			countBadDecode();
@@ -958,7 +1069,24 @@ private:
 		if (now - *m_windowStartSeconds < kSimNetWindowSeconds)
 			return;
 
-		const std::array<char, kSimNetWindowLineBytes> line = formatSimNetWindow<kSimNetServerWindowFormat>(
+		const std::array<char, kSimNetWindowLineBytes> line = m_localPlayerEvents
+			? formatWindow<kSimNetServerLocalPlayersWindowFormat>(inbox, static_cast<unsigned long long>(m_window.localPlayerRequests),
+				static_cast<unsigned long long>(m_window.localPlayerRefusals))
+			: formatWindow<kSimNetServerWindowFormat>(inbox);
+		m_host.log(line.data());
+
+		m_window = WindowCounters{};
+		m_windowStartSeconds = now;
+		m_windowDropsBase = droppedTotal(inbox);
+		m_windowTooLargeBase = inbox.tooLarge;
+		m_windowQuotaRefusedBase = quotaRefusedTotal(inbox);
+		m_windowEventsRefusedBase = inbox.eventsRefused;
+	}
+
+	template <const auto& Format, class... LocalPlayerCounters>
+	std::array<char, kSimNetWindowLineBytes> formatWindow(const SimInboxStats& inbox, LocalPlayerCounters... localPlayerCounters) const
+	{
+		return formatSimNetWindow<Format>(
 			static_cast<unsigned long long>(m_window.drains),
 			static_cast<unsigned long long>(m_window.messages),
 			static_cast<unsigned long long>(m_window.maxDepth),
@@ -974,15 +1102,8 @@ private:
 			static_cast<unsigned long long>(inbox.controlHighWater),
 			static_cast<unsigned long long>(m_window.quotaDisconnects),
 			static_cast<unsigned long long>(inbox.eventsRefused - m_windowEventsRefusedBase),
-			static_cast<unsigned long long>(inbox.eventHighWater));
-		m_host.log(line.data());
-
-		m_window = WindowCounters{};
-		m_windowStartSeconds = now;
-		m_windowDropsBase = droppedTotal(inbox);
-		m_windowTooLargeBase = inbox.tooLarge;
-		m_windowQuotaRefusedBase = quotaRefusedTotal(inbox);
-		m_windowEventsRefusedBase = inbox.eventsRefused;
+			static_cast<unsigned long long>(inbox.eventHighWater),
+			localPlayerCounters...);
 	}
 
 	HostT& m_host;
@@ -1014,6 +1135,10 @@ private:
 	uint64_t m_windowTooLargeBase = 0u;
 	uint64_t m_windowQuotaRefusedBase = 0u;
 	uint64_t m_windowEventsRefusedBase = 0u;
+
+	bool m_localPlayerEvents = false;
+	std::vector<LocalPlayerEvent> m_localPlayerEventQueue;
+	std::vector<LocalPlayerEvent> m_takenLocalPlayerEvents;
 
 	LifecycleParts m_lifecycleParts;
 	std::array<LifecycleUnregister, 256> m_lifecycleUnregister{};

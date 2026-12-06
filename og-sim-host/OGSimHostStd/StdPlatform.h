@@ -1,6 +1,6 @@
 #pragma once
 // SPDX-License-Identifier: MPL-2.0
-// ../OGSimSession/docs/HeadlessPlatform-rationale.md
+// docs/StdPlatform-rationale.md
 
 #include <algorithm>
 #include <atomic>
@@ -16,16 +16,14 @@
 #include <utility>
 #include <vector>
 
-#include "glm/gtc/quaternion.hpp"
-#include "glm/vec3.hpp"
 #include "OGNet/Endpoint/NetEndpoint.h"
+#include "OGNet/NetConcepts.h"
 #include "OGNet/StdHostServices.h"
 #include "OGSimNet/SimNetLink.h"
 #include "OGSimSession/SessionEngine.h"
 #include "OGTickDriver/ThreadChainExecutor.h"
-#include "VirtualNetwork.h"
 
-namespace headlessSession
+namespace ogsimhoststd
 {
 struct PeerContext
 {
@@ -143,9 +141,9 @@ public:
 	static constexpr bool kHostDiagnostics = true;
 	using Handle     = ThreadChainExecutor::Handle;
 	using Completion = ThreadChainExecutor::Completion;
-	using Runner     = headlessSession::Runner;
+	using Runner     = ogsimhoststd::Runner;
 
-	Engine() { OG_CHECK(m_peer != nullptr, "headlessSession::Engine: a peer's engines are built inside its PeerScope"); }
+	Engine() { OG_CHECK(m_peer != nullptr, "ogsimhoststd::Engine: a peer's engines are built inside its PeerScope"); }
 
 	double   nowSeconds() const { return monotonicSeconds(); }
 	uint64_t frameNumber() const { return m_peer->frames.load(std::memory_order_relaxed); }
@@ -173,8 +171,9 @@ private:
 };
 
 static_assert(ogsession::SessionEngine<Engine>,
-	"headlessSession::Engine models og-sim-session's SessionEngine over std::thread and the steady clock: the tick driver's "
-	"engine (the executor over ThreadChainExecutor), the routed log sink and the runner factory");
+	"ogsimhoststd::Engine models og-sim-session's SessionEngine over std::thread and the steady clock: the tick driver's "
+	"engine (the executor over ThreadChainExecutor), the routed log sink and the runner factory. Was headlessSession::Engine's "
+	"assert (og-session-runtime task 32)");
 
 struct ClockEngine
 {
@@ -185,36 +184,43 @@ struct ClockEngine
 class Endpoint
 {
 public:
-	using Net = ognet::NetEndpoint<PeerThreads, ognet::test::VirtualBackend>;
-
-	Endpoint(PeerThreads& host, ognet::test::VirtualBackend& backend, const ognet::EndpointConfig& config)
-		: m_net(host, backend)
+	template <ognet::DatagramBackend BackendT>
+	Endpoint(PeerThreads& host, BackendT& backend, const ognet::EndpointConfig& config)
+		: m_net(std::make_unique<NetOf<BackendT>>(host, backend))
 		, m_config(config)
 	{
+		if constexpr (requires { { backend.hasHighResolutionWait() } -> std::convertible_to<bool>; })
+			m_highResolutionWait = backend.hasHighResolutionWait();
 	}
 
-	void send(ognet::ConnectionId id, ognet::Lane lane, std::span<const std::byte> bytes) { m_net.send(id, lane, bytes); }
-	void broadcastExcept(ognet::ConnectionId id, ognet::Lane lane, std::span<const std::byte> bytes) { m_net.broadcastExcept(id, lane, bytes); }
-	void setLaneHandler(ognet::Lane lane, ognet::LaneHandler handler) { m_net.setLaneHandler(lane, handler); }
-	void disconnect(ognet::ConnectionId id) { m_net.disconnect(id); }
+	Endpoint(const Endpoint&) = delete;
+	Endpoint& operator=(const Endpoint&) = delete;
+
+	bool start() { return m_net->start(m_config); }
+	void startOwnThread() { m_net->startOwnThread(); }
+	void connect(const ognet::Address& server) { m_net->connect(server); }
+	void stop() { m_net->stop(); }
+	void send(ognet::ConnectionId id, ognet::Lane lane, std::span<const std::byte> bytes) { m_net->send(id, lane, bytes); }
+	void broadcastExcept(ognet::ConnectionId id, ognet::Lane lane, std::span<const std::byte> bytes) { m_net->broadcastExcept(id, lane, bytes); }
+	void setLaneHandler(ognet::Lane lane, ognet::LaneHandler handler) { m_net->setLaneHandler(lane, handler); }
+	void disconnect(ognet::ConnectionId id) { m_net->disconnect(id); }
 	void noteDelivered(ognet::Lane, double, double) {}
 	const ognet::EndpointConfig& config() const { return m_config; }
-	ognet::ServiceResult serviceUntil(double deadlineSeconds) { return m_net.serviceUntil(deadlineSeconds); }
-	bool hasHighResolutionWait() const { return false; }
-	Net& net() { return m_net; }
+	ognet::ServiceResult serviceUntil(double deadlineSeconds) { return m_net->serviceUntil(deadlineSeconds); }
+	bool hasHighResolutionWait() const { return m_highResolutionWait; }
 
 	double serverSrttSeconds() const
 	{
-		const ognet::ConnectionStats stats = m_net.stats(m_serverConnection.load(std::memory_order_acquire));
+		const ognet::ConnectionStats stats = m_net->stats(m_serverConnection.load(std::memory_order_acquire));
 		return stats.hasRttSample ? stats.smoothedRttSeconds : ogsimnet::kSimNetLinkNoRttSeconds;
 	}
 
-	ognet::ConnectionStats stats(ognet::ConnectionId id) const { return m_net.stats(id); }
+	ognet::ConnectionStats stats(ognet::ConnectionId id) const { return m_net->stats(id); }
 
 	void setConnectionHandler(ognet::ConnectionHandler handler)
 	{
 		m_forward = handler;
-		m_net.setConnectionHandler(ognet::ConnectionHandler{ &Endpoint::onConnectionEvent, this });
+		m_net->setConnectionHandler(ognet::ConnectionHandler{ &Endpoint::onConnectionEvent, this });
 	}
 
 	std::vector<ognet::ConnectionEvent> takeConnectionEvents()
@@ -224,6 +230,45 @@ public:
 	}
 
 private:
+	struct Net
+	{
+		virtual ~Net() = default;
+		virtual bool start(const ognet::EndpointConfig& config) = 0;
+		virtual void startOwnThread() = 0;
+		virtual void connect(const ognet::Address& server) = 0;
+		virtual void stop() = 0;
+		virtual void send(ognet::ConnectionId id, ognet::Lane lane, std::span<const std::byte> bytes) = 0;
+		virtual void broadcastExcept(ognet::ConnectionId id, ognet::Lane lane, std::span<const std::byte> bytes) = 0;
+		virtual void setLaneHandler(ognet::Lane lane, ognet::LaneHandler handler) = 0;
+		virtual void setConnectionHandler(ognet::ConnectionHandler handler) = 0;
+		virtual void disconnect(ognet::ConnectionId id) = 0;
+		virtual ognet::ServiceResult serviceUntil(double deadlineSeconds) = 0;
+		virtual ognet::ConnectionStats stats(ognet::ConnectionId id) const = 0;
+	};
+
+	template <typename BackendT>
+	struct NetOf final : Net
+	{
+		NetOf(PeerThreads& host, BackendT& backend) : net(host, backend) {}
+
+		bool start(const ognet::EndpointConfig& config) override { return net.start(config); }
+		void startOwnThread() override { net.startOwnThread(); }
+		void connect(const ognet::Address& server) override { net.connect(server); }
+		void stop() override { net.stop(); }
+		void send(ognet::ConnectionId id, ognet::Lane lane, std::span<const std::byte> bytes) override { net.send(id, lane, bytes); }
+		void broadcastExcept(ognet::ConnectionId id, ognet::Lane lane, std::span<const std::byte> bytes) override
+		{
+			net.broadcastExcept(id, lane, bytes);
+		}
+		void setLaneHandler(ognet::Lane lane, ognet::LaneHandler handler) override { net.setLaneHandler(lane, handler); }
+		void setConnectionHandler(ognet::ConnectionHandler handler) override { net.setConnectionHandler(handler); }
+		void disconnect(ognet::ConnectionId id) override { net.disconnect(id); }
+		ognet::ServiceResult serviceUntil(double deadlineSeconds) override { return net.serviceUntil(deadlineSeconds); }
+		ognet::ConnectionStats stats(ognet::ConnectionId id) const override { return net.stats(id); }
+
+		ognet::NetEndpoint<PeerThreads, BackendT> net;
+	};
+
 	static void onConnectionEvent(void* self, const ognet::ConnectionEvent& event)
 	{
 		Endpoint& endpoint = *static_cast<Endpoint*>(self);
@@ -236,18 +281,12 @@ private:
 		endpoint.m_forward.fn(endpoint.m_forward.ctx, event);
 	}
 
-	Net                                 m_net;
+	std::unique_ptr<Net>                m_net;
 	ognet::EndpointConfig               m_config;
+	bool                                m_highResolutionWait = false;
 	ognet::ConnectionHandler            m_forward;
 	std::atomic<ognet::ConnectionId>    m_serverConnection{ ognet::kInvalidConnection };
 	std::mutex                          m_mutex;
 	std::vector<ognet::ConnectionEvent> m_events;
 };
-
-struct NullRenderSink
-{
-	std::optional<glm::vec3> applyRootPose(uint32_t, const glm::vec3&, const std::optional<glm::quat>&) { return std::nullopt; }
-	std::optional<glm::vec3> readAnchor(uint32_t) const { return std::nullopt; }
-	const char* name(uint32_t) const { return "headless"; }
-};
-} // namespace headlessSession
+} // namespace ogsimhoststd

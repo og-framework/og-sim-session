@@ -10,6 +10,7 @@
 #include "OGSimNet/SimNetChannel.h"
 #include "OGSimNet/SimNetClient.h"
 #include "OGSimNet/SimNetHost.h"
+#include "OGSimNet/SimNetLocalPlayers.h"
 #include "OGSimNet/SimNetRoster.h"
 #include "OGSimNet/SimNetServer.h"
 #include "OGSimNet/SimNetTransport.h"
@@ -180,6 +181,8 @@ struct ClientHost
 	std::vector<Stamp> stamps;
 	std::vector<double> stampSeconds;
 	std::vector<std::pair<std::uint32_t, double>> timing;
+	std::vector<std::pair<std::uint8_t, std::uint32_t>> storedCorrections;
+	std::vector<std::vector<std::uint8_t>> storedCorrectionBytes;
 	std::function<void(std::uint8_t)> added;
 	std::function<void(std::uint8_t)> removed;
 
@@ -220,6 +223,11 @@ struct ClientHost
 		stamps.push_back(Stamp{stream, simId, tick});
 		stampSeconds.push_back(recvSeconds);
 	}
+	void onCorrectionStored(std::uint8_t simId, const CorrectionStateBuffer& buffer)
+	{
+		storedCorrections.emplace_back(simId, buffer.readFromBuffer<std::uint32_t>(correctionStateBuffer::kTickOffset));
+		storedCorrectionBytes.push_back(toU8(buffer.payload()));
+	}
 
 	std::vector<std::string> linesWith(const char* tag) const
 	{
@@ -235,6 +243,12 @@ struct ClientHost
 
 static_assert(SimNetClientHost<ClientHost>);
 static_assert(!SimNetDeliveryHook<ClientHost>);
+static_assert(SimNetCorrectionStoredHook<ClientHost>);
+
+struct MisShapedHost : ClientHost
+{
+	void onCorrectionStored(std::uint8_t simId, CorrectionStateBuffer& buffer);
+};
 
 struct DeliveryClientHost : ClientHost
 {
@@ -675,6 +689,41 @@ TEST_CASE("SimNetClient.NoCorrectionOlderThanOneAlreadyInjectedIsDeliveredUnderA
 	CHECK(s.client->clockFilter().duplicateDropped() == 1u);
 }
 
+TEST_CASE("SimNetClient.AStoredCorrectionReachesTheHookAfterTheStaleFilterAndLeavesTheChannelClean", "[NetTransport][SimNetClient]")
+{
+	static_assert(!SimNetCorrectionStoredHookWellFormed<MisShapedHost>,
+		"a host whose onCorrectionStored takes a mutable buffer is refused: the session hands it the channel's const buffer");
+
+	Script s;
+	s.connect();
+	s.roster(snapshotMsg(1u, {remoteEntry(kSimA, 0u)}));
+	s.correction(kSimA, 20u);
+	s.correction(kSimB, 21u);
+	s.correction(kSimA, 19u);
+	s.correction(kSimA, 20u);
+	s.drain();
+
+	const ScriptChannel* const channel = s.client->channel(kSimA);
+	REQUIRE(channel != nullptr);
+	using Stored = std::vector<std::pair<std::uint8_t, std::uint32_t>>;
+	CHECK(s.host.storedCorrections == Stored{{kSimA, 20u}});
+	REQUIRE(s.host.storedCorrectionBytes.size() == 1u);
+	CHECK(s.host.storedCorrectionBytes[0] == toU8(correctionOf(20u).payload()));
+	CHECK(s.host.storedCorrectionBytes[0] == toU8(channel->getSyncedCorrectionStateBuffer().payload()));
+	CHECK_FALSE(channel->isDirty());
+	CHECK(s.client->stats().correctionsStored == 1u);
+	CHECK(s.client->stats().unknownSim == 1u);
+	CHECK(s.client->staleFilter().staleDropped() == 1u);
+	CHECK(s.client->staleFilter().duplicateDropped() == 1u);
+
+	s.correction(kSimA, 22u);
+	s.drain();
+	CHECK(s.host.storedCorrections == Stored{{kSimA, 20u}, {kSimA, 22u}});
+	REQUIRE(s.host.storedCorrectionBytes.size() == 2u);
+	CHECK(s.host.storedCorrectionBytes[1] == toU8(correctionOf(22u).payload()));
+	CHECK_FALSE(channel->isDirty());
+}
+
 TEST_CASE("SimNetClient.QueuedClockTicksReachTheHostAsTheNewestOnePerDrain", "[NetTransport][SimNetClient]")
 {
 	Script s;
@@ -999,6 +1048,73 @@ TEST_CASE("SimNetClient.AHostWithNoteDeliveredSeesOneCallPerMessageRecordAndNone
 	CHECK(client.stats().ignoredWhileRefused == 1u);
 	CHECK(client.stats().connects == 1u);
 	CHECK(client.stats().disconnects == 1u);
+}
+
+namespace simNetClientTest
+{
+struct RefusedClientHost : ClientHost
+{
+	std::vector<LocalPlayerRefused> refused;
+
+	void onLocalPlayerRefused(LocalPlayerOp op, std::uint8_t localIndex, LocalPlayerRefusal reason)
+	{
+		refused.push_back(LocalPlayerRefused{op, localIndex, reason});
+	}
+};
+
+static_assert(SimNetClientHost<RefusedClientHost> && SimNetLocalPlayerRefusedHook<RefusedClientHost>);
+static_assert(!SimNetLocalPlayerRefusedHook<ClientHost> && SimNetLocalPlayerRefusedHookWellFormed<ClientHost>);
+
+MessageBytes refusalMsg(std::span<const std::byte> body)
+{
+	std::array<std::byte, kMaxSimMessageBytes> out{};
+	const std::size_t size = simEnvelope::writeLocalPlayerRefusal(out, body);
+	REQUIRE(size == simEnvelope::kHeaderBytes + body.size());
+	return MessageBytes(out.begin(), out.begin() + static_cast<std::ptrdiff_t>(size));
+}
+
+MessageBytes refusalMsg(LocalPlayerOp op, std::uint8_t localIndex, LocalPlayerRefusal reason)
+{
+	const LocalPlayerMessage body = localPlayerCodec::encodeRefusal(op, localIndex, reason);
+	REQUIRE(body.size == kLocalPlayerRefusalBytes);
+	return refusalMsg(body.view());
+}
+} // namespace simNetClientTest
+
+TEST_CASE("SimNetClient.AHostWithoutTheRefusedHookCountsEachLocalPlayerRefusalDropped", "[NetTransport][SimNetClient]")
+{
+	Script s;
+	s.connect();
+	s.push(SimLane::Control, refusalMsg(LocalPlayerOp::Join, 3u, LocalPlayerRefusal::SessionFull));
+	s.push(SimLane::Control, refusalMsg(LocalPlayerOp::Leave, 0u, LocalPlayerRefusal::PrimaryStays));
+	s.drain();
+
+	CHECK(s.client->stats().localPlayerRefusalsDropped == 2u);
+	CHECK(s.client->stats().badDecode == 0u);
+	CHECK_FALSE(s.client->refused());
+}
+
+TEST_CASE("SimNetClient.ALocalPlayerRefusalReachesTheHooksHostOnceWithItsThreeFields", "[NetTransport][SimNetClient]")
+{
+	RecordingEndpoint endpoint;
+	RefusedClientHost host;
+	auto transport = std::make_unique<ScriptTransport>(SimNetConfig{});
+	transport->installHandlers(endpoint);
+	transport->markEndpointStarted();
+	SimNetClient<CliGame, RefusedClientHost, ScriptTransport> client(host, *transport);
+	auto push = [&](SimLane lane, const MessageBytes& bytes) { REQUIRE(transport->inbox().pushMessage(kServerConn, lane, kRecvSeconds, bytes)); };
+	const std::array<std::byte, 4u> reason7{std::byte{0x01}, std::byte{0x01}, std::byte{0x03}, std::byte{0x07}};
+
+	transport->inbox().pushEvent(InboundKind::Connected, kServerConn, kNoReceiveSeconds);
+	push(SimLane::Control, refusalMsg(LocalPlayerOp::Join, 3u, LocalPlayerRefusal::SessionFull));
+	push(SimLane::Control, refusalMsg(reason7));
+	push(SimLane::SimState, refusalMsg(LocalPlayerOp::Leave, 2u, LocalPlayerRefusal::NotSeated));
+	client.drain();
+
+	CHECK(host.refused == std::vector<LocalPlayerRefused>{LocalPlayerRefused{LocalPlayerOp::Join, 3u, LocalPlayerRefusal::SessionFull}});
+	CHECK(client.stats().badDecode == 2u);
+	CHECK(client.stats().localPlayerRefusalsDropped == 0u);
+	CHECK_FALSE(client.refused());
 }
 
 TEST_CASE("SimNetClient.TheWindowLineReportsEveryTenSecondsOfHostTime", "[NetTransport][SimNetClient]")

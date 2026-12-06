@@ -39,7 +39,7 @@ concept SessionNetLanes = requires(L& lanes, const L& constLanes)
 
 template <typename P>
 concept SessionNetHooksPort = SessionNetLanes<typename P::Lanes> && SessionLogFilter<P>
-	&& requires(P& p, const P& cp, typename P::Lanes::Client& client, const char* line)
+	&& requires(P& p, const P& cp, typename P::Lanes::Client& client, const char* line, typename P::Server& server)
 {
 	typename P::Server;
 	typename P::Idle;
@@ -48,6 +48,7 @@ concept SessionNetHooksPort = SessionNetLanes<typename P::Lanes> && SessionLogFi
 	{ p.server() }                        -> std::same_as<typename P::Server*>;
 	{ p.idle() }                          -> std::same_as<typename P::Idle*>;
 	{ p.runRunnerRequests() }             -> std::same_as<void>;
+	{ p.exchangePlayerEvents(server) }    -> std::same_as<void>;
 	{ p.applyUnregisterRequests(client) } -> std::same_as<void>;
 	{ p.publishPresentation() }           -> std::same_as<void>;
 	{ cp.nowSeconds() }                   -> std::same_as<double>;
@@ -114,6 +115,7 @@ struct ConformingPort
 	Server* server();
 	Idle*   idle();
 	void    runRunnerRequests();
+	void    exchangePlayerEvents(Server&);
 	void    applyUnregisterRequests(Client&);
 	void    publishPresentation();
 	double  nowSeconds() const;
@@ -131,6 +133,7 @@ struct PortWithoutSimulatable
 	Server* server();
 	Idle*   idle();
 	void    runRunnerRequests();
+	void    exchangePlayerEvents(Server&);
 	void    applyUnregisterRequests(Client&);
 	void    publishPresentation();
 	double  nowSeconds() const;
@@ -149,6 +152,7 @@ struct PortWithoutWants
 	Server* server();
 	Idle*   idle();
 	void    runRunnerRequests();
+	void    exchangePlayerEvents(Server&);
 	void    applyUnregisterRequests(Client&);
 	void    publishPresentation();
 	double  nowSeconds() const;
@@ -189,6 +193,34 @@ struct PortIdleByValue : ConformingPort
 struct PortRequestsReturnCount : ConformingPort
 {
 	int runRunnerRequests();
+};
+
+struct PortWithoutPlayerExchange
+{
+	using Lanes       = ConformingLanes;
+	using Server      = sessionNetHooksSelfCheck::Server;
+	using Idle        = sessionNetHooksSelfCheck::Idle;
+	using Simulatable = sessionNetHooksSelfCheck::Simulatable;
+
+	Lanes*  lanes() const;
+	Server* server();
+	Idle*   idle();
+	void    runRunnerRequests();
+	void    applyUnregisterRequests(Client&);
+	void    publishPresentation();
+	double  nowSeconds() const;
+	void    logRouted(const char*);
+	bool    wants(SimulationLogRoute, HostLogLevel) const;
+};
+
+struct PortPlayerExchangeWithoutServer : ConformingPort
+{
+	void exchangePlayerEvents();
+};
+
+struct PortPlayerExchangeReturnsCount : ConformingPort
+{
+	int exchangePlayerEvents(Server&);
 };
 
 struct PortUnregisterWithoutClient : ConformingPort
@@ -245,6 +277,13 @@ static_assert(!SessionNetHooksPort<PortIdleByValue>,
 	"SessionNetHooksPort self-check: idle() returns a pointer, null while the runner has no idle service");
 static_assert(!SessionNetHooksPort<PortRequestsReturnCount>,
 	"SessionNetHooksPort self-check: runRunnerRequests() returns void");
+static_assert(!SessionNetHooksPort<PortWithoutPlayerExchange>,
+	"SessionNetHooksPort self-check: exchangePlayerEvents(server) is required; beforePump hands it the server after the drain, "
+	"and a port with no local-player desk makes it do nothing (og-brawler-bevy task 51)");
+static_assert(!SessionNetHooksPort<PortPlayerExchangeWithoutServer>,
+	"SessionNetHooksPort self-check: exchangePlayerEvents takes the server that was just drained");
+static_assert(!SessionNetHooksPort<PortPlayerExchangeReturnsCount>,
+	"SessionNetHooksPort self-check: exchangePlayerEvents(server) returns void");
 static_assert(!SessionNetHooksPort<PortUnregisterWithoutClient>,
 	"SessionNetHooksPort self-check: applyUnregisterRequests takes the bound client");
 static_assert(!SessionNetHooksPort<PortPresentationReturnsBool>,
@@ -315,7 +354,10 @@ public:
 		m_threads.checkOp(SessionOp::DrainInbox);
 		m_port.runRunnerRequests();
 		if (Server* const server = m_port.server())
+		{
 			server->drain();
+			m_port.exchangePlayerEvents(*server);
+		}
 	}
 
 	IdleWake idleUntil(double deadlineSeconds)
