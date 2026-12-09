@@ -1019,7 +1019,7 @@ private:
 					continue;
 				MessageBytes out{};
 				const size_t size = simEnvelope::writeCorrectionState(
-					out, candidates[index].simId, correctionStateBuffer::kWireFormatVersion, payloads[index]);
+					out, candidates[index].simId, Shape::kStateVersion, payloads[index]);
 				m_transport.sendState(receiver, std::span<const std::byte>(out.data(), size));
 				sent[candidates[index].simId] = ticks[index];
 				selectedBytes += size;

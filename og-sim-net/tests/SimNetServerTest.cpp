@@ -26,6 +26,7 @@
 #include "OGSimulation/SimulationComposite.h"
 #include "OGSimulation/SimulationFieldDescriptors.h"
 #include "OGSimulation/SimulationQueues.h"
+#include "OGSimulation/SimulationStateVersion.h"
 
 #include <algorithm>
 #include <array>
@@ -77,7 +78,16 @@ struct SerializableFields<simNetServerTest::SrvInput>
 namespace simNetServerTest
 {
 using SrvState = SimulationComposite<SrvPosition>;
+} // namespace simNetServerTest
 
+template <>
+struct SimulationStateVersion<simNetServerTest::SrvState>
+{
+	static constexpr std::uint8_t value = 9u;
+};
+
+namespace simNetServerTest
+{
 template <int Tag>
 struct SrvSim
 {
@@ -176,6 +186,7 @@ struct RecordingEndpoint
 using FakeTransport = ogsimnet::SimNetTransport<RecordingEndpoint, 256>;
 using FakeServer = ogsimnet::SimNetServer<MockGame, FakeHost, FakeTransport>;
 using Shape = FakeServer::Shape;
+static_assert(Shape::kStateVersion == 9u, "the server's shape carries the version SrvState declares, not og-simulation's 15");
 
 constexpr SimConnectionId kConnA = 5u;
 constexpr SimConnectionId kConnB = 6u;
@@ -402,7 +413,7 @@ DecodedSimMessage decodeDown(SimLane lane, const std::vector<std::uint8_t>& byte
 std::vector<std::uint8_t> correctionEnvelope(std::uint8_t simId, const CorrectionStateBuffer& buffer)
 {
 	std::array<std::byte, kMaxSimMessageBytes> bytes{};
-	const size_t size = simEnvelope::writeCorrectionState(bytes, simId, correctionStateBuffer::kWireFormatVersion, buffer.payload());
+	const size_t size = simEnvelope::writeCorrectionState(bytes, simId, Shape::kStateVersion, buffer.payload());
 	return toU8(std::span<const std::byte>(bytes.data(), size));
 }
 
@@ -1627,7 +1638,7 @@ TEST_CASE("SimNetServer.CorrectionsGoToEveryConnectionOncePerDirtyWrite", "[NetT
 		REQUIRE(states.size() == 3u);
 		CHECK(states[0].simId == kSimA0);
 		CHECK(states[0].tick == 50u);
-		CHECK(states[0].corrVersion == correctionStateBuffer::kWireFormatVersion);
+		CHECK(states[0].corrVersion == Shape::kStateVersion);
 		CHECK(states[1].simId == kSimA0);
 		CHECK(states[1].tick == 51u);
 		CHECK(states[2].simId == kSimB1);

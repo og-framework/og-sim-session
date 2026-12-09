@@ -27,7 +27,7 @@ the consequence of ignoring it.
   correction that happens to carry this build's version byte would be injected with the other build's state bytes, and
   every mismatching one would call the host again, so the host's one Error line and toast would repeat on every correction.
 - **What breaks if it moves:** `SimNetClient.AVersionMismatchFiresOneHostCallAndThenSilence` fails: a second
-  `mismatch 16/15` host call, and corrections 22 and 24 delivered after the mismatch.
+  `mismatch 10/9` host call, and corrections 22 and 24 delivered after the mismatch.
 
 ## G-02 — the stale filter runs before the log, the stamp and the store
 

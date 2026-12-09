@@ -584,10 +584,10 @@ private:
 			++m_stats.mismatchIgnored;
 			return;
 		}
-		if (message.corrVersion != correctionStateBuffer::kWireFormatVersion)
+		if (message.corrVersion != Shape::kStateVersion)
 		{
 			m_wireMismatch = true;
-			m_host.onWireMismatch(message.corrVersion, correctionStateBuffer::kWireFormatVersion);
+			m_host.onWireMismatch(message.corrVersion, Shape::kStateVersion);
 			return;
 		}
 		Channel* const target = arrivalChannel(message.simId);

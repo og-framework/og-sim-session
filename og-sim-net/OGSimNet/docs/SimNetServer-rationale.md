@@ -209,8 +209,10 @@ Each send leaves the transport at once (`SimNetTransport-rationale.md` §7), so 
 2. **Corrections**, in `afterInlineBatch`. Every channel whose correction was written since the last batch (`takeDirty`) is a
    candidate, in sim-id
    order. The buffer is read through the const accessor (G-05). For each attached connection the policy selects from the
-   candidates (§10), and each selected one goes as a `CorrectionState` (`corrVersion` = `correctionStateBuffer::kWireFormatVersion`,
-   the buffer's used prefix) by `sendState`. So a correction goes to every attached connection once per write.
+   candidates (§10), and each selected one goes as a `CorrectionState` (`corrVersion` = the shape's `kStateVersion`, the
+   version the game's state declares through `SimulationStateVersion`, og-simulation `SimulationStateVersion-rationale.md`;
+   every simulatable has that one shape, G-09; then the buffer's used prefix) by `sendState`. So a correction goes to every
+   attached connection once per write.
 3. **The clock**, in `afterInlineBatch`, as a `ClockPublish` to every connection (`broadcastClock`), when the tick last
    published differs from the tick last sent. Publishing the same tick twice sends it once; two publishes between batches send
    the last.
