@@ -131,8 +131,10 @@ body) and return the fields with a `LocalPlayerDecodeRefusal`:
 
 A peer of another local-player layout must be refused at login, not admitted into a session whose requests it misreads. So
 the version joins og-sim-net's wire-token fragment (`SimNetVersion.h`, `OGSimNet-rationale.md` §7) as its third field,
-`pl<kLocalPlayerWireVersion>`: `ro1.ck2.pl1`. Together with og-simulation's fragment (`c15.r3.b3.e2`, the envelope's version
-2 included) a game's whole token is `c15.r3.b3.e2.ro1.ck2.pl1`, 24 of the token's 32 characters.
+`pl<kLocalPlayerWireVersion>`: `ro1.ck2.pl1`. Together with og-simulation's fragment (`r3.b3.e2`, the envelope's version
+2 included) a game's token starts `r3.b3.e2.ro1.ck2.pl1`, 20 of the token's 32 characters; a game may add a fragment of
+its own (until 2026-12-09 og-simulation's fragment began with `c15.` and the whole token was `c15.r3.b3.e2.ro1.ck2.pl1`,
+24 characters).
 
 ## §7 The compiler's checks
 
