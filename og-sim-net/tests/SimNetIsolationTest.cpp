@@ -15,6 +15,7 @@
 #include "OGSimulation/SimulatableList.h"
 #include "OGSimulation/SimulationComposite.h"
 #include "OGSimulation/SimulationFieldDescriptors.h"
+#include "OGSimulation/SimulationStateVersion.h"
 
 #include <array>
 #include <atomic>
@@ -58,7 +59,16 @@ struct SerializableFields<simNetIsolationTest::IsoInput>
 namespace simNetIsolationTest
 {
 using IsoState = SimulationComposite<IsoPosition>;
+} // namespace simNetIsolationTest
 
+template <>
+struct SimulationStateVersion<simNetIsolationTest::IsoState>
+{
+	static constexpr std::uint8_t value = 9u;
+};
+
+namespace simNetIsolationTest
+{
 struct IsoSim
 {
 	using StateType = IsoState;

@@ -20,6 +20,7 @@
 #include "OGSimulation/SimulatableList.h"
 #include "OGSimulation/SimulationComposite.h"
 #include "OGSimulation/SimulationFieldDescriptors.h"
+#include "OGSimulation/SimulationStateVersion.h"
 
 #include <array>
 #include <atomic>
@@ -64,7 +65,16 @@ struct SerializableFields<simNetLinkTest::LinkInput>
 namespace simNetLinkTest
 {
 using LinkState = SimulationComposite<LinkPosition>;
+} // namespace simNetLinkTest
 
+template <>
+struct SimulationStateVersion<simNetLinkTest::LinkState>
+{
+	static constexpr std::uint8_t value = 9u;
+};
+
+namespace simNetLinkTest
+{
 class LinkAllState
 {
 public:

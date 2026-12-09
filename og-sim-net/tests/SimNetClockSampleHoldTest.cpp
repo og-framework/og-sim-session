@@ -13,6 +13,7 @@
 #include "OGSimulation/SimulatableList.h"
 #include "OGSimulation/SimulationComposite.h"
 #include "OGSimulation/SimulationFieldDescriptors.h"
+#include "OGSimulation/SimulationStateVersion.h"
 
 #include <array>
 #include <bit>
@@ -54,7 +55,16 @@ struct SerializableFields<simNetClockHoldTest::HoldInput>
 namespace simNetClockHoldTest
 {
 using HoldState = SimulationComposite<HoldPosition>;
+} // namespace simNetClockHoldTest
 
+template <>
+struct SimulationStateVersion<simNetClockHoldTest::HoldState>
+{
+	static constexpr std::uint8_t value = 9u;
+};
+
+namespace simNetClockHoldTest
+{
 class HoldAllState
 {
 public:

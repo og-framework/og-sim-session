@@ -14,6 +14,7 @@
 #include "OGSimulation/SimulatableList.h"
 #include "OGSimulation/SimulationComposite.h"
 #include "OGSimulation/SimulationFieldDescriptors.h"
+#include "OGSimulation/SimulationStateVersion.h"
 
 #include <array>
 #include <cmath>
@@ -53,7 +54,16 @@ struct SerializableFields<simNetClockSampleRoute::CsInput>
 namespace simNetClockSampleRoute
 {
 using CsState = SimulationComposite<CsPosition>;
+} // namespace simNetClockSampleRoute
 
+template <>
+struct SimulationStateVersion<simNetClockSampleRoute::CsState>
+{
+	static constexpr std::uint8_t value = 9u;
+};
+
+namespace simNetClockSampleRoute
+{
 class CsAllState
 {
 public:

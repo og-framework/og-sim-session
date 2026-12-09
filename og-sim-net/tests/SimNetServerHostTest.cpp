@@ -22,6 +22,7 @@
 #include "OGSimulation/SimulationNetSync.h"
 #include "OGSimulation/SimulationObjectStorage.h"
 #include "OGSimulation/SimulationReconciliation.h"
+#include "OGSimulation/SimulationStateVersion.h"
 
 #include <array>
 #include <cstddef>
@@ -62,7 +63,16 @@ struct SerializableFields<simNetServerHostTest::HostInput>
 namespace simNetServerHostTest
 {
 using HostState = SimulationComposite<HostPosition>;
+} // namespace simNetServerHostTest
 
+template <>
+struct SimulationStateVersion<simNetServerHostTest::HostState>
+{
+	static constexpr std::uint8_t value = 9u;
+};
+
+namespace simNetServerHostTest
+{
 class HostAllState
 {
 public:

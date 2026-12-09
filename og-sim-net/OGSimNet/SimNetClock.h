@@ -287,7 +287,7 @@ namespace simNetClock
 				return false;
 			const std::optional<SimClockRttSample> read = readSampleRecord(record);
 			const DecodedSimMessage decoded =
-				simEnvelope::decode<simEnvelope::Shape<4u, 4u>>(SimLane::SimClock, SimDirection::ServerToClient, record);
+				simEnvelope::decode<simEnvelope::Shape<4u, 4u, 0u>>(SimLane::SimClock, SimDirection::ServerToClient, record);
 			return read && read->rttSeconds == sample.rttSeconds && read->thetaSeconds == sample.thetaSeconds
 				&& read->serverTick == sample.serverTick && read->serverTickAgeSeconds == sample.serverTickAgeSeconds
 				&& read->t0Seconds == sample.t0Seconds && read->t1Seconds == sample.t1Seconds && read->t2Seconds == sample.t2Seconds
