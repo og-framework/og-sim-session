@@ -76,11 +76,17 @@ header.
 |---|---|
 | `onLifecycleUnregistering(simId)` | optional, on either host: a character the session registered through its lifecycle queue is about to leave the simulation. Called by the session's `unregisterLifecycle`, on the drain's thread, **before** the facade (`unregisterSimulatable`) runs, so the character is still in storage |
 
-- **Why it exists.** A game's systems may hold pointers into a character's storage: the brawler's hit routing keeps the
-  character's root body and its simulatable. They forget the character in the systems executor's unregister notify, which reads
-  the character, so it must run before the facade. The session's own unregistrations can notify first (the host does it before it
-  enqueues), but a roster `Remove` reaches the facade inside the session, with no host code before it. Without the hook such a
-  removal left the systems pointing at freed storage (og-input-latency task P5-17's finding F1; added by task P5-19).
+- **Why it exists.** A game's systems may keep per-character ids: the brawler's hit routing maps each character's root body
+  to its id. They forget the character in the systems executor's unregister notify, and a system whose unregister hook reads
+  the leaving character needs it still in storage, so the notify runs before the facade. The session's own unregistrations can
+  notify first (the host does it before it enqueues), but a roster `Remove` reaches the facade inside the session, with no host
+  code before it. Without the hook such a removal leaves the systems with the stale id: a later hit report naming the character's root body reaches routing's `at()` (`BrawlerHitRoutingSystem.h:94`),
+  whose read is `SimulationObjectStorage::get`'s `OG_CHECK` "id not found" (`StorageView.h:112`,
+  `SimulationObjectStorage.h:60`), or, once the id is reused, the wrong character [derived; not run].
+  When task P5-19 added the hook (og-input-latency task P5-17's finding F1) routing held pointers into the storage and its
+  unregister read the character (`view.get(id)`), so the removal left the systems pointing at freed storage. Since
+  og-brawler-feature-separation task P4a (2026-12-12) no brawler unregister hook reads the storage, so that read's implicit
+  presence check on a misordered notify is gone, and nothing replaces it.
 - **When it is called.** In `SimNetClient::unregisterLifecycle` (a roster `Remove` or a queued unregister of a queue-registered
   character) and in `SimNetServer::unregisterLifecycle` (`removeCharacter` or a queued unregister of one). A character the queue
   never registered (a host that adds its characters itself, as the tests do) does not reach it: `unregisterLifecycle` returns before the call.
