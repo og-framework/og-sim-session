@@ -137,9 +137,9 @@ hear of a character that is not there: until og-brawler-feature-separation task 
 `brawlerHitRouting::System::onCharacterUnregistered` took `view.get<SimulatableBrawler>(id)` of it, an implicit presence
 check; since P4a no brawler unregister hook reads the storage, and nothing replaces that check. Moved out of the hook, the
 notify runs after the facade destroyed the storage entry, where a system that reads the leaving character cannot, or not at
-all for a roster Remove: the systems then keep the stale id, and a later hit report naming the character's root body reaches routing's `at()` (`BrawlerHitRoutingSystem.h:94`),
-whose read is `SimulationObjectStorage::get`'s `OG_CHECK` "id not found" (`StorageView.h:112`,
-`SimulationObjectStorage.h:60`), or, once the id is reused, the wrong character [derived; not run]
+all for a roster Remove: the systems then keep the stale id, and a later hit report naming the character's root body reaches
+routing's `at()` (`BrawlerHitRoutingSystem.h:94`), whose read is `SimulationObjectStorage::get`'s `OG_CHECK` "id not found"
+(`StorageView.h:112`, `SimulationObjectStorage.h:60`), or, once the id is reused, the wrong character [derived; not run]
 (og-input-latency task P5-17's F1 found the pointer form of this, before P4a).
 
 **What breaks if the tag moves.** Nothing mechanical. The og-sim-net cases `SimNetLifecycleUnregisteringHook.*` pin that the hook
@@ -164,14 +164,14 @@ record.
 * Moved to the frame thread: the executor's systems are stepped by the runner, so a frame-thread notify mutates them while a
   step reads them.
 * The record dropped: `onUnregistering` (`⛔G-08`) finds no notified id at the character's unregistration and never tells the
-  executor, so the systems keep the stale id: a later hit report naming the character's root body reaches routing's `at()` (`BrawlerHitRoutingSystem.h:94`),
-  whose read is `SimulationObjectStorage::get`'s `OG_CHECK` "id not found" (`StorageView.h:112`,
-  `SimulationObjectStorage.h:60`), or, once the id is reused, the wrong character [derived; not run]. Until og-brawler-feature-separation task P4a (2026-12-12) the
-  brawler's hit-routing system kept a pointer into freed storage instead.
+  executor, so the systems keep the stale id: a later hit report naming the character's root body reaches routing's `at()`
+  (`BrawlerHitRoutingSystem.h:94`), whose read is `SimulationObjectStorage::get`'s `OG_CHECK` "id not found" (`StorageView.h:112`,
+  `SimulationObjectStorage.h:60`), or, once the id is reused, the wrong character [derived; not run]. Until
+  og-brawler-feature-separation task P4a (2026-12-12) the brawler's hit-routing system kept a pointer into freed storage instead.
 
 **What breaks if the tag moves.** Nothing at compile time; a hit after a leave reaches a stale id (until P4a, freed storage),
-or a join races a step. `SessionLifecycleAuthorityTest.cpp`'s transcription cases count the notifies (`manager.notifyRegistered` in the drain,
-`manager.notifyUnregistered` in the hook).
+or a join races a step. `SessionLifecycleAuthorityTest.cpp`'s transcription cases count the notifies (`manager.notifyRegistered`
+in the drain, `manager.notifyUnregistered` in the hook).
 
 *R0, og-session-runtime task 30:* verified on the tree: og-sim-net's `SimNetServer::applyRegister` calls `registerSimulatable`
 and then the `applied` hook, in `drain()`, which `SessionNetHooks::beforePump` calls on the runner.
