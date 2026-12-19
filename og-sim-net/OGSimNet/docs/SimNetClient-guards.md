@@ -153,7 +153,7 @@ the consequence of ignoring it.
   whose unregister hook reads the leaving character needs it still in storage; below the facade the storage entry is already
   destroyed. Without the call nothing tells the systems at all for a roster Remove, so they keep the stale id: a later hit
   report naming the character's root body reaches routing's `at()` (`BrawlerHitRoutingSystem.h:94`), whose read is
-  `SimulationObjectStorage::get`'s `OG_CHECK` "id not found" (`StorageView.h:112`, `SimulationObjectStorage.h:60`), or, once the
+  `SimulationObjectStorage::get`'s `OG_CHECK` "id not found" (`StorageView::get`, `SimulationObjectStorage.h:60`), or, once the
   id is reused, the wrong character [derived; not run]. The session's own unregistrations notify on their own, so only the
   Remove path shows the loss. Until og-brawler-feature-separation task P4a (2026-12-12) routing held the character's
   `SimulatableBrawler` and its unregister read the character (`view.get(id)`), so the systems kept pointing at freed storage;
