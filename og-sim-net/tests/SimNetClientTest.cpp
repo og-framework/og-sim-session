@@ -32,6 +32,7 @@
 #include "OGSimulation/SimulationObjectStorage.h"
 #include "OGSimulation/SimulationQueues.h"
 #include "OGSimulation/SimulationReconciliation.h"
+#include "OGSimulation/SimulationStateVersion.h"
 
 #include <algorithm>
 #include <array>
@@ -112,7 +113,16 @@ struct SerializableFields<simNetClientTest::RateInput>
 namespace simNetClientTest
 {
 using CliState = SimulationComposite<CliPosition>;
+} // namespace simNetClientTest
 
+template <>
+struct SimulationStateVersion<simNetClientTest::CliState>
+{
+	static constexpr std::uint8_t value = 9u;
+};
+
+namespace simNetClientTest
+{
 class CliAllState
 {
 public:
@@ -320,6 +330,7 @@ static_assert(std::is_same_v<ScriptChannel, SessionChannel<CliSim, ScriptTranspo
 static_assert(PredictionSyncedBufferOwnerConcept<ScriptChannel, CliState, CliInput>,
 	"the client session's channel is NetSync's prediction owner of the game's simulatable");
 static_assert(simEnvelope::ShapeFor<RateInput, CliState>::kInputBytes == 39u, "RateInput has the brawler input's 39 B");
+static_assert(CliShape::kStateVersion == 9u, "the client's shape carries the version CliState declares, not og-simulation's 15");
 } // namespace simNetClientTest
 
 template <>
@@ -399,7 +410,7 @@ CorrectionStateBuffer correctionOf(std::uint32_t tick)
 	return buffer;
 }
 
-MessageBytes correctionMsg(std::uint8_t simId, std::uint32_t tick, std::uint8_t version = correctionStateBuffer::kWireFormatVersion)
+MessageBytes correctionMsg(std::uint8_t simId, std::uint32_t tick, std::uint8_t version = CliShape::kStateVersion)
 {
 	const CorrectionStateBuffer buffer = correctionOf(tick);
 	return envelope([&](std::span<std::byte> out) { return simEnvelope::writeCorrectionState(out, simId, version, buffer.payload()); });
@@ -870,13 +881,13 @@ TEST_CASE("SimNetClient.AVersionMismatchFiresOneHostCallAndThenSilence", "[NetTr
 	s.connect();
 	s.roster(snapshotMsg(1u, {remoteEntry(kSimA, 0u)}));
 	s.correction(kSimA, 20u);
-	s.push(SimLane::SimState, correctionMsg(kSimA, 21u, correctionStateBuffer::kWireFormatVersion - 1u));
+	s.push(SimLane::SimState, correctionMsg(kSimA, 21u, CliShape::kStateVersion - 1u));
 	s.correction(kSimA, 22u);
-	s.push(SimLane::SimState, correctionMsg(kSimA, 23u, correctionStateBuffer::kWireFormatVersion + 1u));
+	s.push(SimLane::SimState, correctionMsg(kSimA, 23u, CliShape::kStateVersion + 1u));
 	s.correction(kSimA, 24u);
 	s.drain();
 
-	CHECK(s.host.events == std::vector<std::string>{"added 3", "mismatch 14/15"});
+	CHECK(s.host.events == std::vector<std::string>{"added 3", "mismatch 8/9"});
 	CHECK(deliveries == std::vector<Delivery>{{'c', kSimA, 20u}});
 	CHECK(s.host.linesWith("[ReceiveCorrectionState]") == std::vector<std::string>{receiveLine(kSimA, 20u)});
 	CHECK(s.host.stamps.size() == 1u);

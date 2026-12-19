@@ -132,10 +132,15 @@ test, and do not move the notify after the hook returns.
 
 **The consequence.** og-sim-net calls the hook before the facade of every queue-registered character's unregister (a roster
 Remove, a queued unregister; `SimNetHost-rationale.md` §4a), on the drain's thread. Without the `erase` test the executor hears of
-one unregistration twice (a queued unregister already notified at its enqueue, `⛔G-01`). Without the storage test the brawler's
-`brawlerHitRouting::System::onCharacterUnregistered` takes `view.get<SimulatableBrawler>(id)` of a character that is not there.
-Moved out of the hook, the notify runs after the facade destroyed the storage entry, or not at all for a roster Remove: the
-hit-routing system then keeps a pointer to the destroyed brawler (og-input-latency task P5-17's F1).
+one unregistration twice (a queued unregister already notified at its enqueue, `⛔G-01`). Without the storage test the systems
+hear of a character that is not there: until og-brawler-feature-separation task P4a (2026-12-12) the brawler's
+`brawlerHitRouting::System::onCharacterUnregistered` took `view.get<SimulatableBrawler>(id)` of it, an implicit presence
+check; since P4a no brawler unregister hook reads the storage, and nothing replaces that check. Moved out of the hook, the
+notify runs after the facade destroyed the storage entry, where a system that reads the leaving character cannot, or not at
+all for a roster Remove: the systems then keep the stale id, and a later hit report naming the character's root body reaches
+routing's `at()` (`BrawlerHitRoutingSystem.h:94`), whose read is `SimulationObjectStorage::get`'s `OG_CHECK` "id not found"
+(`StorageView::get`, `SimulationObjectStorage.h:60`), or, once the id is reused, the wrong character [derived; not run]
+(og-input-latency task P5-17's F1 found the pointer form of this, before P4a).
 
 **What breaks if the tag moves.** Nothing mechanical. The og-sim-net cases `SimNetLifecycleUnregisteringHook.*` pin that the hook
 is called before the facade; `SessionLifecycle.ARosterRemovalBeforeAndAfterTheApply` pins the notify's place
@@ -159,11 +164,14 @@ record.
 * Moved to the frame thread: the executor's systems are stepped by the runner, so a frame-thread notify mutates them while a
   step reads them.
 * The record dropped: `onUnregistering` (`⛔G-08`) finds no notified id at the character's unregistration and never tells the
-  executor, so the brawler's hit-routing system keeps a pointer into freed storage.
+  executor, so the systems keep the stale id: a later hit report naming the character's root body reaches routing's `at()`
+  (`BrawlerHitRoutingSystem.h:94`), whose read is `SimulationObjectStorage::get`'s `OG_CHECK` "id not found" (`StorageView::get`,
+  `SimulationObjectStorage.h:60`), or, once the id is reused, the wrong character [derived; not run]. Until
+  og-brawler-feature-separation task P4a (2026-12-12) the brawler's hit-routing system kept a pointer into freed storage instead.
 
-**What breaks if the tag moves.** Nothing at compile time; a leave or a hit after a leave reaches freed storage, or a join races a
-step. `SessionLifecycleAuthorityTest.cpp`'s transcription cases count the notifies (`manager.notifyRegistered` in the drain,
-`manager.notifyUnregistered` in the hook).
+**What breaks if the tag moves.** Nothing at compile time; a hit after a leave reaches a stale id (until P4a, freed storage),
+or a join races a step. `SessionLifecycleAuthorityTest.cpp`'s transcription cases count the notifies (`manager.notifyRegistered`
+in the drain, `manager.notifyUnregistered` in the hook).
 
 *R0, og-session-runtime task 30:* verified on the tree: og-sim-net's `SimNetServer::applyRegister` calls `registerSimulatable`
 and then the `applied` hook, in `drain()`, which `SessionNetHooks::beforePump` calls on the runner.
@@ -210,10 +218,12 @@ test, and do not move the notify after the hook returns.
 
 **What breaks if the edit is made.** og-sim-net's server calls the hook before the facade of every queue-registered character's
 unregister (a queued unregister, `removeCharacter`; `SimNetHost-rationale.md` §4a), on the runner. Without the `erase` test the
-executor could hear of an unregistration for an id it was never told of. Without the storage test the brawler's
-`brawlerHitRouting::System::onCharacterUnregistered` takes `view.get<SimulatableBrawler>(id)` of a character that is not there.
-Moved out of the hook, the notify runs after the facade destroyed the storage entry: the hit-routing system then keeps a pointer
-to the destroyed brawler.
+executor could hear of an unregistration for an id it was never told of. Without the storage test the systems hear of a
+character that is not there: until og-brawler-feature-separation task P4a (2026-12-12) the brawler's
+`brawlerHitRouting::System::onCharacterUnregistered` took `view.get<SimulatableBrawler>(id)` of it, an implicit presence
+check; since P4a no brawler unregister hook reads the storage, and nothing replaces that check. Moved out of the hook, the
+notify runs after the facade destroyed the storage entry, where a system that reads the leaving character cannot (until P4a
+the hit-routing system then kept a pointer to the destroyed brawler).
 
 **What breaks if the tag moves.** Nothing mechanical. The og-sim-net case
 `SimNetLifecycleUnregisteringHook.TheServerHookRunsBeforeTheFacadeWhileTheCharacterIsInStorage` pins that the hook is called

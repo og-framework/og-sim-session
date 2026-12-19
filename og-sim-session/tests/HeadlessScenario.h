@@ -14,6 +14,7 @@
 #include "OGSimulation/RenderSnapshot.h"
 #include "OGSimulation/SimulationComposite.h"
 #include "OGSimulation/SimulationFieldDescriptors.h"
+#include "OGSimulation/SimulationStateVersion.h"
 #include "OGSimulationJolt/JoltDeterminismFingerprint.h"
 #include "OGSimulationJolt/JoltPhysicsBodyAdapter.h"
 #include "OGSimulationJolt/JoltPhysicsBodyReaderAdapter.h"
@@ -180,7 +181,16 @@ static_assert(PhysicsDeclaration<HsRadialDeclaration, HsStaticData> && PhysicsDe
 
 using HsComposite = SimulationComposite<HsRadialDeclaration, HsCapsuleDeclaration>;
 using HsState     = SimulationComposite<HsRadialPart, HsCapsulePart, HsScriptPart>;
+} // namespace headlessSessionTest
 
+template <>
+struct SimulationStateVersion<headlessSessionTest::HsState>
+{
+	static constexpr std::uint8_t value = 9u;
+};
+
+namespace headlessSessionTest
+{
 inline HsInput scriptedInput(std::uint32_t id, std::uint32_t tick)
 {
 	return HsInput{ 1 + static_cast<std::int32_t>((tick * 31u + id * 7u) % 17u) };

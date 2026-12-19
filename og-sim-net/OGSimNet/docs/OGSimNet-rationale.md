@@ -133,7 +133,9 @@ one fragment, `ogsimnet::kWireTokenFragment` in `SimNetVersion.h`: `ro<roster>.c
   refusal body (`SimNetLocalPlayers-rationale.md` §2, §6).
 
 Today they are 1, 2 and 1, so the fragment is `ro1.ck2.pl1`; `SimNetVersionTest.cpp` pins that string in a `static_assert`,
-and in another the whole token it makes after og-simulation's fragment, `c15.r3.b3.e2.ro1.ck2.pl1` (24 characters). A game
+and in another what it makes after og-simulation's fragment, `r3.b3.e2.ro1.ck2.pl1` (20 characters; the whole token
+until 2026-12-09, when og-simulation's fragment lost its `c` field, was `c15.r3.b3.e2.ro1.ck2.pl1`). A game may join a
+fragment of its own after these two (`SimWireToken-rationale.md` §2). A game
 joins it after og-simulation's `simWireToken::kSimFragment` and includes this header for it instead of the three headers that
 own the versions, so a bump of any of them changes this fragment and the game's pin of its whole token, and no game code.
 `kSimNetApiVersion` (§5) is not part of the token.

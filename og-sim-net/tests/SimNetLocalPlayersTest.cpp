@@ -23,7 +23,7 @@ using ogsimnet::LocalPlayerMessage;
 using ogsimnet::LocalPlayerOp;
 using ogsimnet::LocalPlayerRefusal;
 namespace localPlayerCodec = ogsimnet::localPlayerCodec;
-using TestShape = simEnvelope::Shape<2u, 4u>;
+using TestShape = simEnvelope::Shape<2u, 4u, 9u>;
 
 const std::vector<uint8_t> kJoinBody{0x01, 0x01, 0x01};
 const std::vector<uint8_t> kLeaveBody{0x01, 0x02, 0x02};

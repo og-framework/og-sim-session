@@ -27,7 +27,7 @@ the consequence of ignoring it.
   correction that happens to carry this build's version byte would be injected with the other build's state bytes, and
   every mismatching one would call the host again, so the host's one Error line and toast would repeat on every correction.
 - **What breaks if it moves:** `SimNetClient.AVersionMismatchFiresOneHostCallAndThenSilence` fails: a second
-  `mismatch 16/15` host call, and corrections 22 and 24 delivered after the mismatch.
+  `mismatch 10/9` host call, and corrections 22 and 24 delivered after the mismatch.
 
 ## G-02 — the stale filter runs before the log, the stamp and the store
 
@@ -148,11 +148,17 @@ the consequence of ignoring it.
 
 - **Site:** the `if constexpr (SimNetLifecycleUnregisteringHook<HostT>)` in `unregisterLifecycle`.
 - **Prohibition:** do not delete the call, and do not move it below `m_unregisterLifecycle(*this, simId)`.
-- **Consequence:** the host's game systems hold pointers into the character's storage (the brawler's hit routing keeps the
-  character's root body and its `SimulatableBrawler`). The host's answer, the systems executor's unregister notify, needs the
-  character still in storage. Below the facade the storage entry is already destroyed, and without the call nothing tells the
-  systems at all for a roster Remove: they keep pointing at freed storage. The session's own unregistrations notify on their
-  own, so only the Remove path shows the loss.
+- **Consequence:** the host's game systems keep per-character ids (the brawler's hit routing maps each character's root body
+  to its id). The host's answer, the systems executor's unregister notify, is where they forget the character, and a system
+  whose unregister hook reads the leaving character needs it still in storage; below the facade the storage entry is already
+  destroyed. Without the call nothing tells the systems at all for a roster Remove, so they keep the stale id: a later hit
+  report naming the character's root body reaches routing's `at()` (`BrawlerHitRoutingSystem.h:94`), whose read is
+  `SimulationObjectStorage::get`'s `OG_CHECK` "id not found" (`StorageView::get`, `SimulationObjectStorage.h:60`), or, once the
+  id is reused, the wrong character [derived; not run]. The session's own unregistrations notify on their own, so only the
+  Remove path shows the loss. Until og-brawler-feature-separation task P4a (2026-12-12) routing held the character's
+  `SimulatableBrawler` and its unregister read the character (`view.get(id)`), so the systems kept pointing at freed storage;
+  that read was also an implicit presence check on a misordered notify, and nothing replaces it: since P4a no brawler unregister
+  hook reads the storage.
 - **What breaks if it moves:** `SimNetLifecycleUnregisteringHook.TheClientHookRunsBeforeTheFacadeWhileTheCharacterIsInStorage`,
   sections "a roster Remove of a queue-registered character" and "a queued unregister", fail at
   `REQUIRE( rig.host.calls.size() == 1u )` (deleted) or `CHECK( rig.host.calls[0].inStorage )` (moved below the facade).

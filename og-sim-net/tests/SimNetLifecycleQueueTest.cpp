@@ -21,6 +21,7 @@
 #include "OGSimulation/SimulationNetSync.h"
 #include "OGSimulation/SimulationObjectStorage.h"
 #include "OGSimulation/SimulationReconciliation.h"
+#include "OGSimulation/SimulationStateVersion.h"
 #include "OGSimulation/SimulationTimeContext.h"
 
 #include <array>
@@ -66,7 +67,16 @@ struct SerializableFields<simNetLifecycleQueue::LqInput>
 namespace simNetLifecycleQueue
 {
 using LqState = SimulationComposite<LqPosition>;
+} // namespace simNetLifecycleQueue
 
+template <>
+struct SimulationStateVersion<simNetLifecycleQueue::LqState>
+{
+	static constexpr std::uint8_t value = 9u;
+};
+
+namespace simNetLifecycleQueue
+{
 class LqAllState
 {
 public:
@@ -196,6 +206,7 @@ using LqServer = ogsimnet::SimNetServer<LqGame, LqServerHost, LqTransport>;
 using LqChannel = LqClient::Channel;
 
 static_assert(std::is_same_v<LqChannel, LqServer::Channel<LqSim>>);
+static_assert(LqClient::Shape::kStateVersion == 9u, "the client's shape carries the version LqState declares, not og-simulation's 15");
 } // namespace simNetLifecycleQueue
 
 template <>
@@ -247,7 +258,7 @@ Bytes correctionMsg(std::uint8_t simId, std::uint32_t tick)
 	CorrectionStateBuffer buffer;
 	buffer.write(state, tick, tick - 1u);
 	return envelope([&](std::span<std::byte> out) {
-		return simEnvelope::writeCorrectionState(out, simId, correctionStateBuffer::kWireFormatVersion, buffer.payload());
+		return simEnvelope::writeCorrectionState(out, simId, LqClient::Shape::kStateVersion, buffer.payload());
 	});
 }
 

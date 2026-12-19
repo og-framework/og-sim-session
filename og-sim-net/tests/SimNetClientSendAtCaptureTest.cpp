@@ -18,6 +18,7 @@
 #include "OGSimulation/SimulationNetSync.h"
 #include "OGSimulation/SimulationObjectStorage.h"
 #include "OGSimulation/SimulationReconciliation.h"
+#include "OGSimulation/SimulationStateVersion.h"
 #include "OGSimulation/SimulationTimeContext.h"
 
 #include <algorithm>
@@ -151,7 +152,16 @@ struct SerializableFields<simNetSendAtCapture::CapInput>
 namespace simNetSendAtCapture
 {
 using CapState = SimulationComposite<CapPosition>;
+} // namespace simNetSendAtCapture
 
+template <>
+struct SimulationStateVersion<simNetSendAtCapture::CapState>
+{
+	static constexpr std::uint8_t value = 9u;
+};
+
+namespace simNetSendAtCapture
+{
 class CapAllState
 {
 public:

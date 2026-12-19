@@ -35,7 +35,7 @@ constexpr double kStartSeconds = 1.0;
 constexpr double kStepSeconds = 0.001;
 constexpr int kMaxSteps = 5000;
 constexpr uint32_t kTestInputBytes = 8u;
-using TestShape = simEnvelope::Shape<kTestInputBytes, 16u>;
+using TestShape = simEnvelope::Shape<kTestInputBytes, 16u, 9u>;
 
 std::vector<uint8_t> toU8(std::span<const std::byte> bytes)
 {

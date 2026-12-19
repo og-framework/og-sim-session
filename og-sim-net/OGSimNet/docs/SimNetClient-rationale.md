@@ -167,8 +167,9 @@ that is not an arrival; NetSync keeps its bind-time read out of that probe on pu
 ## §7 Corrections
 
 In order:
-1. **The version latch.** After a correction whose correction version is not this build's
-   (`correctionStateBuffer::kWireFormatVersion`), the session calls `onWireMismatch(received, expected)` once and ignores every
+1. **The version latch.** After a correction whose correction version is not this build's (the shape's `kStateVersion`:
+   the version the game's state declares through `SimulationStateVersion`, og-simulation
+   `SimulationStateVersion-rationale.md`), the session calls `onWireMismatch(received, expected)` once and ignores every
    later correction (counted `mismatchIgnored`; G-01). The host shows today's Error line and toast. Today's latch is per
    character component, so a mismatching server produces one Error line per character; here it is one per session, and the
    toast was already one (it has a fixed key).

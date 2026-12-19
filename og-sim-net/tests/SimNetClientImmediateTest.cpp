@@ -9,6 +9,7 @@
 #include "OGSimulation/Network/SimEnvelope.h"
 #include "OGSimulation/PCTimeManagement/NetworkTimeEstimator.h"
 #include "OGSimulation/PCTimeManagement/TimeConfig.h"
+#include "OGSimulation/SimulationStateVersion.h"
 
 #include <array>
 #include <atomic>
@@ -150,7 +151,16 @@ namespace simNetImmediate
 using namespace simNetEquivalence;
 
 using HookState = SimulationComposite<HookPosition>;
+} // namespace simNetImmediate
 
+template <>
+struct SimulationStateVersion<simNetImmediate::HookState>
+{
+	static constexpr std::uint8_t value = 9u;
+};
+
+namespace simNetImmediate
+{
 class HookAllState
 {
 public:

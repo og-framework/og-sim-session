@@ -29,6 +29,7 @@
 #include "OGSimulation/SimulationNetSync.h"
 #include "OGSimulation/SimulationObjectStorage.h"
 #include "OGSimulation/SimulationReconciliation.h"
+#include "OGSimulation/SimulationStateVersion.h"
 #include "OGSimulation/SimulationTimeContext.h"
 
 #include <algorithm>
@@ -81,7 +82,16 @@ struct SerializableFields<simNetEquivalence::EqInput>
 namespace simNetEquivalence
 {
 using EqState = SimulationComposite<EqPosition>;
+} // namespace simNetEquivalence
 
+template <>
+struct SimulationStateVersion<simNetEquivalence::EqState>
+{
+	static constexpr std::uint8_t value = 9u;
+};
+
+namespace simNetEquivalence
+{
 class EqAllState
 {
 public:
@@ -321,6 +331,8 @@ using ServerSession = ogsimnet::SimNetServer<EqGame, ServerHost, ServerTee<Trans
 
 static_assert(std::is_same_v<ServerSession::Channel<EqSim>, EqChannel>,
 	"the server session's channel is the one owner type the owner traits name for both roles");
+static_assert(ServerSession::Shape::kStateVersion == 9u,
+	"the equivalence rig's shape carries the version EqState declares, not og-simulation's 15");
 
 struct NetPeer
 {

@@ -18,6 +18,7 @@
 #include "OGSimulation/SimulationNetSync.h"
 #include "OGSimulation/SimulationObjectStorage.h"
 #include "OGSimulation/SimulationReconciliation.h"
+#include "OGSimulation/SimulationStateVersion.h"
 
 #include <array>
 #include <cstddef>
@@ -57,7 +58,16 @@ struct SerializableFields<simNetUnregisteringHook::UhInput>
 namespace simNetUnregisteringHook
 {
 using UhState = SimulationComposite<UhPosition>;
+} // namespace simNetUnregisteringHook
 
+template <>
+struct SimulationStateVersion<simNetUnregisteringHook::UhState>
+{
+	static constexpr std::uint8_t value = 9u;
+};
+
+namespace simNetUnregisteringHook
+{
 class UhAllState
 {
 public:
