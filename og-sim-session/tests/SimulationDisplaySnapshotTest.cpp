@@ -6,6 +6,7 @@
 #include "OGSimulation/PCTimeManagement/ClientPredictionClock.h"
 #include "OGSimulation/PCTimeManagement/NetworkTimeEstimator.h"
 #include "OGSimulation/PCTimeManagement/TimeConfig.h"
+#include "OGSimulation/Network/RemoteInputCache.h"
 #include "OGSimulation/Network/ReplicatedTierConsumer.h"
 #include "OGSimulation/RelayedInputRingCodec.h"
 #include "OGSimSession/SimulationDisplaySnapshot.h"
@@ -267,6 +268,84 @@ TEST_CASE("SimulationDisplaySnapshot.LocalCapturesMatchTheCacheOverTheWindow", "
     CHECK_FALSE(remote.hasLocalInputCache);
     CHECK(rig.resolution.getDiagnostics().localInputCache<DisplayMockSimulatable>(kRemoteId) == nullptr);
     CHECK(remote.localCaptures.at(kNewestTick) == nullptr);
+}
+
+TEST_CASE("SimulationDisplaySnapshot.RelayedCapturesMatchTheRemoteStoreUpToItsNewestCapture", "[Mailbox]")
+{
+    DisplayRig rig;
+    const auto checkAgainstTheStore = [&rig](const DisplaySnapshot& snapshot, std::uint32_t newest, std::size_t expectedPresent)
+    {
+        const RemoteInputCache<DisplayMockInput>* const store =
+            rig.resolution.findRemoteInputCache<DisplayMockSimulatable>(kRemoteId);
+        REQUIRE(store != nullptr);
+        CHECK(store->residentSpan().newest == newest);
+
+        const DisplaySnapshot::Entry& remote = *snapshot.find(kRemoteId);
+        CHECK(remote.hasRemoteInputCache);
+        CHECK(remote.relayedCaptures.newestPresentTick() == std::optional<std::uint32_t>(newest));
+        std::size_t present = 0u;
+        for (std::uint32_t back = 0u; back < kCaptureWindow && back <= newest; ++back)
+        {
+            const std::uint32_t tick = newest - back;
+            INFO("capture tick " << tick);
+            std::uint8_t scheduleStamp = 0u;
+            DisplayMockInput stored{};
+            const bool resident = store->find(tick, scheduleStamp, stored);
+            const DisplayMockInput* const copied = remote.relayedCaptures.at(tick);
+            CHECK((copied != nullptr) == resident);
+            if (copied != nullptr && resident)
+            {
+                CHECK(copied->value == stored.value);
+                ++present;
+            }
+        }
+        CHECK(present == expectedPresent);
+    };
+
+    const auto snapshot = rig.fill();
+    checkAgainstTheStore(*snapshot, 17u, 6u);
+
+    constexpr std::uint32_t kAheadOfTheClock = kNewestTick + 3u;
+    DisplayRingBuffer ahead = displayRingCarrying(kAheadOfTheClock, 2300);
+    REQUIRE(rig.resolution.ingestRelayRing<DisplayMockSimulatable>(kRemoteId, ahead).outcome
+        == RelayedInputIngestOutcome::Consumed);
+    const auto later = rig.fill();
+    checkAgainstTheStore(*later, kAheadOfTheClock, 5u);
+    REQUIRE(later->find(kRemoteId)->relayedCaptures.at(kAheadOfTheClock) != nullptr);
+    CHECK(later->find(kRemoteId)->relayedCaptures.at(kAheadOfTheClock)->value == 2300);
+    CHECK(rig.resolution.findRemoteInputCache<DisplayMockSimulatable>(kRemoteId)->has(5u));
+    CHECK(later->find(kRemoteId)->relayedCaptures.at(5u) == nullptr);
+}
+
+TEST_CASE("SimulationDisplaySnapshot.RelayedCapturesAreEmptyWithoutARemoteStoreOrArrivals", "[Mailbox]")
+{
+    DisplayRig rig;
+    auto snapshot = rig.fill();
+    const DisplaySnapshot::Entry& local = *snapshot->find(kLocalId);
+    CHECK(rig.resolution.findRemoteInputCache<DisplayMockSimulatable>(kLocalId) == nullptr);
+    CHECK_FALSE(local.hasRemoteInputCache);
+    CHECK_FALSE(local.relayedCaptures.newestPresentTick().has_value());
+    CHECK(local.localCaptures.newestPresentTick() == std::optional<std::uint32_t>(kNewestTick));
+    CHECK_FALSE(snapshot->find(kRemoteId)->localCaptures.newestPresentTick().has_value());
+
+    const auto refill = [&rig, &snapshot]
+    {
+        DisplayClockReading clock;
+        clock.predictionTick = kNewestTick;
+        fillSimulationDisplaySnapshot(*snapshot, rig.storage, rig.resolution, rig.reconciliation, clock, DisplayTierReading{});
+    };
+    REQUIRE(snapshot->find(kRemoteId)->relayedCaptures.newestPresentTick().has_value());
+    rig.resolution.unregisterCharacter<DisplayMockSimulatable>(kRemoteId);
+    refill();
+    CHECK_FALSE(snapshot->find(kRemoteId)->hasRemoteInputCache);
+    CHECK_FALSE(snapshot->find(kRemoteId)->relayedCaptures.newestPresentTick().has_value());
+
+    snapshot = DisplayRig{}.fill();
+    REQUIRE(snapshot->find(kRemoteId)->relayedCaptures.newestPresentTick().has_value());
+    rig.resolution.registerRemoteCharacter<DisplayMockSimulatable>(kRemoteId);
+    refill();
+    CHECK(snapshot->find(kRemoteId)->hasRemoteInputCache);
+    CHECK_FALSE(snapshot->find(kRemoteId)->relayedCaptures.newestPresentTick().has_value());
 }
 
 TEST_CASE("SimulationDisplaySnapshot.RelayedReadObservationsAreTheRingsCopy", "[Mailbox]")

@@ -11,6 +11,7 @@
 
 #include "OGSimulation/Mailbox.h"
 #include "OGSimulation/Network/LocalInputCache.h"
+#include "OGSimulation/Network/RemoteInputCache.h"
 #include "OGSimulation/Network/ReplicatedTierConsumer.h"
 #include "OGSimulation/OGAssert.h"
 #include "OGSimulation/PCTimeManagement/ClientPredictionClock.h"
@@ -95,26 +96,37 @@ class DisplayCaptureWindow
 	static_assert(Window >= 1u, "DisplayCaptureWindow: the window holds at least the newest tick");
 	static_assert(Window <= kLocalInputCacheCapacityTicks,
 		"DisplayCaptureWindow: a window wider than LocalInputCache's capacity would copy ticks the cache has already evicted");
+	static_assert(Window <= kRemoteInputCacheCapacityTicks,
+		"DisplayCaptureWindow: a window wider than RemoteInputCache's capacity would copy ticks the store has already evicted");
 
 public:
 	static constexpr size_t kWindow = Window;
 
 	void fill(const LocalInputCache<InputT>& cache, uint32_t newestTick)
 	{
-		for (size_t back = 0u; back < Window; ++back)
+		fillBackFrom(newestTick, [&cache](uint32_t tick, InputT& input)
 		{
-			const int64_t tick = static_cast<int64_t>(newestTick) - static_cast<int64_t>(back);
-			DisplayCapture<InputT>& slot = m_slots[slotIndexFor(tick)];
-			slot = DisplayCapture<InputT>{};
-			if (tick < 0)
-				continue;
 			const int32_t signedTick = static_cast<int32_t>(tick);
-			slot.tick = signedTick;
 			if (!cache.has(signedTick))
-				continue;
-			slot.present = true;
-			slot.input   = cache.at(signedTick);
+				return false;
+			input = cache.at(signedTick);
+			return true;
+		});
+	}
+
+	void fill(const RemoteInputCache<InputT>& cache)
+	{
+		const typename RemoteInputCache<InputT>::ResidentSpan resident = cache.residentSpan();
+		if (!resident.valid)
+		{
+			clear();
+			return;
 		}
+		fillBackFrom(resident.newest, [&cache](uint32_t tick, InputT& input)
+		{
+			uint8_t scheduleStamp = 0u;
+			return cache.find(tick, scheduleStamp, input);
+		});
 	}
 
 	void clear() { m_slots.fill(DisplayCapture<InputT>{}); }
@@ -125,7 +137,33 @@ public:
 		return (slot.present && slot.tick == static_cast<int32_t>(tick)) ? &slot.input : nullptr;
 	}
 
+	std::optional<uint32_t> newestPresentTick() const
+	{
+		std::optional<uint32_t> newest;
+		for (const DisplayCapture<InputT>& slot : m_slots)
+		{
+			if (slot.present && (!newest.has_value() || static_cast<uint32_t>(slot.tick) > *newest))
+				newest = static_cast<uint32_t>(slot.tick);
+		}
+		return newest;
+	}
+
 private:
+	template <typename ReadF>
+	void fillBackFrom(uint32_t newestTick, ReadF&& readInput)
+	{
+		for (size_t back = 0u; back < Window; ++back)
+		{
+			const int64_t tick = static_cast<int64_t>(newestTick) - static_cast<int64_t>(back);
+			DisplayCapture<InputT>& slot = m_slots[slotIndexFor(tick)];
+			slot = DisplayCapture<InputT>{};
+			if (tick < 0)
+				continue;
+			slot.tick    = static_cast<int32_t>(tick);
+			slot.present = readInput(static_cast<uint32_t>(tick), slot.input);
+		}
+	}
+
 	static size_t slotIndexFor(int64_t tick)
 	{
 		const int64_t window = static_cast<int64_t>(Window);
@@ -216,6 +254,8 @@ struct SimulationDisplayEntry
 	std::optional<Input>                       lastRelayedInput{};
 	bool                                       hasLocalInputCache = false;
 	DisplayCaptureWindow<Input, CaptureWindow> localCaptures{};
+	bool                                       hasRemoteInputCache = false;
+	DisplayCaptureWindow<Input, CaptureWindow> relayedCaptures{};
 	bool                                       hasRelayedReadObservations = false;
 	RelayedReadObservationRing                 relayedReadObservations{};
 	bool                                       hasRelayedInputArrivals = false;
@@ -287,6 +327,13 @@ void fillSimulationDisplaySnapshot(
 			entry.localCaptures.fill(*captures, newestTick);
 		else
 			entry.localCaptures.clear();
+
+		const auto* const relayed = resolution.template findRemoteInputCache<SimulatableT>(id);
+		entry.hasRemoteInputCache = relayed != nullptr;
+		if (relayed != nullptr)
+			entry.relayedCaptures.fill(*relayed);
+		else
+			entry.relayedCaptures.clear();
 
 		const RelayedReadObservationRing* const reads = diagnostics.template relayedReadObservations<SimulatableT>(id);
 		entry.hasRelayedReadObservations = reads != nullptr;

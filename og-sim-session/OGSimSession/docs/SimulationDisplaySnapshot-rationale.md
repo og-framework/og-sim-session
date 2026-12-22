@@ -20,10 +20,11 @@ engine; the header needs only og-simulation, on which og-sim-session depends.
 
 A client host that steps the simulation on one thread and draws on another needs, on the drawing
 side, the per-character state its displays read: the visualization state, the newest relayed input of
-a remote character, the local character's recent captures, the relayed-read diagnostics, the
-correction cache's applied-capture answers, the prediction clock and the connection tier. Each of
-these has a reader on the drawing thread today and a writer on the stepping thread (or on the thread
-that drains the network into the simulation). Reading them in place is an unsynchronized crossing.
+a remote character, the local character's recent captures and a remote character's recent relayed
+ones, the relayed-read diagnostics, the correction cache's applied-capture answers, the prediction
+clock and the connection tier. Each of these has a reader on the drawing thread today and a writer on
+the stepping thread (or on the thread that drains the network into the simulation). Reading them in
+place is an unsynchronized crossing.
 
 `SimulationDisplaySnapshotT` is the hand-over: one value per step batch, filled on the stepping thread
 from the simulation's own containers by `fillSimulationDisplaySnapshot`, carried to the drawing thread
@@ -59,6 +60,11 @@ og-sim-session's own host is `SessionDisplay` (`SessionDisplay-rationale.md`).
 - `hasLocalInputCache` and `localCaptures`: whether the simulatable has a local input cache (the
   answer a host uses as "is this character controlled on this peer"), and the cache's captures for the
   window of ticks of §4.
+- `hasRemoteInputCache` and `relayedCaptures`: whether the simulatable has a relay store
+  (`SimulationInputResolution::findRemoteInputCache`; only a remote character has one), and the relayed
+  captures the store still holds, for the window of §4. `lastRelayedInput` is the newest of them. A
+  character without a store, and one whose store is still cold, have an empty window; the flag tells the
+  two apart.
 - `hasRelayedReadObservations` / `relayedReadObservations` and `hasRelayedInputArrivals` /
   `relayedInputArrivals`: whole copies of the two diagnostic rings of a remote character
   (`SimulationInputResolution.h`; the arrival ring through the relay source, §3), or default-constructed empty
@@ -82,9 +88,10 @@ observations, the correction caches and the prediction clock. When the host drai
 stepping thread too (at step start), the relay stores, the arrival ring, the tier and the floor are
 written there as well, and the fill crosses nothing.
 
-The fill reads each entry's last relayed input (`getLastRelayedInput`) and arrival ring (the resolution's diagnostics) from
-the input resolution itself, so it is for a host whose drain runs on the stepping thread, or whose fill runs on the draining
-thread. The tier reading reaches the fill as a value the host hands over, built where the tier arrives.
+The fill reads each entry's last relayed input (`getLastRelayedInput`), relayed captures (`findRemoteInputCache`) and
+arrival ring (the resolution's diagnostics) from the input resolution itself, so it is for a host whose drain runs on
+the stepping thread, or whose fill runs on the draining thread. The tier reading reaches the fill as a value the host
+hands over, built where the tier arrives.
 
 Until og-session-runtime task 13 the fill also took the relay fields from a relay source, for a host that drained on the
 drawing thread (the frame-locked client): a stage copied the relay fields of every stored simulatable on the draining thread
@@ -108,16 +115,26 @@ does today.
 estimator or tier type it does not need, and so that a host on which some of them do not exist passes
 a default reading.
 
-## §4 The two windows
+## §4 The windows
 
-Both windows end at `clock.predictionTick`, the tick a drawing-side reader would have asked about.
+The local capture window and the applied window end at `clock.predictionTick`, the tick a drawing-side reader would
+have asked about. The relayed capture window ends at the newest capture the store holds.
 
-- **The capture window** (`CaptureWindow` ticks) holds, for each tick in
+- **The local capture window** (`localCaptures`, `CaptureWindow` ticks) holds, for each tick in
   `(predictionTick − CaptureWindow, predictionTick]`, whether the local input cache still has a capture
   at that tick and, if it has, the capture. Slots are indexed by tick modulo the window and each carries
   its own tick, so `at` answers `nullptr` for a tick outside the window, for a negative tick (the window
   of a session younger than the window) and for a tick the cache has evicted. A static_assert keeps the
   window no wider than `kLocalInputCacheCapacityTicks`: a wider window could only copy evicted slots.
+- **The relayed capture window** (`relayedCaptures`, the same class and the same `CaptureWindow` ticks) holds the relay
+  store's captures for the ticks up to `RemoteInputCache::residentSpan().newest`. Its keys are the sender's capture
+  ticks. The sender's clock is not this client's, so its newest capture can be behind the display tick or ahead of it;
+  a window that ended at `predictionTick` would lose the newest captures of a sender that is ahead. The store keeps a
+  slot until another capture overwrites it, so it can hold captures older than the window; they are not copied. A second
+  static_assert keeps the window no wider than `kRemoteInputCacheCapacityTicks`. A reader joins a capture to the tick it
+  arrived on through `relayedInputArrivals`.
+- `newestPresentTick` answers the highest tick a capture window holds, or nothing for an empty one. A reader of the
+  relayed window starts there, because no other field of the entry says which tick it is.
 - **The applied window** (`AppliedWindow` ticks) holds the reconciliation's answers for each tick in
   `(predictionTick − AppliedWindow, predictionTick]`, newest first. For a tick outside it,
   `appliedCaptureRef` answers a default `AppliedCaptureRef` (`NoSlot`) and `slotProvenance` answers
@@ -175,7 +192,8 @@ window widths. If the storage holds more simulatables of the type than `MaxSimul
 an `OG_CHECK` and the excess is not shown. A fill rewrites only `entries[0 .. entryCount)`; a reader
 reads only those (`find` searches them).
 
-The two ring copies dominate an entry: each ring has `kRelayedReadObservationCapacityTicks` slots. The
+The two ring copies are the largest generic part of an entry: each ring has `kRelayedReadObservationCapacityTicks` slots.
+Each capture window is `CaptureWindow` copies of the input type, with a tick and a flag each. The
 channel holds four snapshots inline, so a publisher is several times a snapshot's size and belongs on the
 heap, not on a stack. Every publish copies each entry's rings and windows once; nothing is allocated
 after the publisher is built, provided the visualization state and the input type allocate nothing when
@@ -209,4 +227,5 @@ frame-locked client. og-input-latency task P6-1 added
 `refreshView_GameThread` (§5), the Unreal session's refresh moved into the publisher with its order fixed.
 og-session-runtime task 25 moved the header, these docs and its test from og-simulation (`OGSimulation/`) and
 og-simulation-tests to og-sim-session (`OGSimSession/`, `tests/`), unchanged, and its host from the Unreal session to
-`SessionDisplay`.
+`SessionDisplay`. `relayedCaptures`, `hasRemoteInputCache` and `newestPresentTick` were added on 2026-12-22, for a
+presentation that has to know when a remote character's input changed, as it already could for the local one.
